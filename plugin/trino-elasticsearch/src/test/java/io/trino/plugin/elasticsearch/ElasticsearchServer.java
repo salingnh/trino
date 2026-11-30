@@ -54,7 +54,7 @@ public class ElasticsearchServer
         implements Closeable
 {
     public static final String ELASTICSEARCH_8_IMAGE = "elasticsearch:8.11.3";
-    public static final String ELASTICSEARCH_9_IMAGE = "elasticsearch:9.5.6";
+    public static final String ELASTICSEARCH_9_IMAGE = "docker.elastic.co/elasticsearch/elasticsearch:9.5.6";
 
     private final Path configurationPath;
     private final ElasticsearchContainer container;
