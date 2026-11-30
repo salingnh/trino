@@ -41,8 +41,8 @@ import java.util.Set;
 
 import static com.google.common.io.Resources.getResource;
 import static io.trino.plugin.elasticsearch.ElasticsearchRemotePredicateTranslator.withRemotePredicate;
-import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_7_IMAGE;
 import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_8_IMAGE;
+import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_9_IMAGE;
 import static io.trino.plugin.elasticsearch.ElasticsearchTableHandle.Type.SCAN;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.DoubleType.DOUBLE;
@@ -66,7 +66,7 @@ public class TestSearchExecutionBenchmark
     {
         assertThat(DOCUMENTS).isGreaterThanOrEqualTo(5000);
         assertThat(SLOW_SCAN_SECONDS).isGreaterThanOrEqualTo(5);
-        for (String image : List.of(ELASTICSEARCH_7_IMAGE, ELASTICSEARCH_8_IMAGE)) {
+        for (String image : List.of(ELASTICSEARCH_8_IMAGE, ELASTICSEARCH_9_IMAGE)) {
             try (ElasticsearchServer server = new ElasticsearchServer(image); var rest = server.getClient()) {
                 Request create = new Request("PUT", "/scan_benchmark");
                 create.setJsonEntity("{\"settings\":{\"number_of_shards\":3,\"number_of_replicas\":0}}");
@@ -89,7 +89,7 @@ public class TestSearchExecutionBenchmark
 
                 // Alternate order between ES versions. These are workload measurements, not timing assertions.
                 List<ElasticsearchConfig.SearchStrategy> strategies = List.of(ElasticsearchConfig.SearchStrategy.values());
-                for (ElasticsearchConfig.SearchStrategy strategy : image.equals(ELASTICSEARCH_7_IMAGE) ? strategies : strategies.reversed()) {
+                for (ElasticsearchConfig.SearchStrategy strategy : image.equals(ELASTICSEARCH_8_IMAGE) ? strategies : strategies.reversed()) {
                     ElasticsearchPushdownDiagnostics diagnostics = new ElasticsearchPushdownDiagnostics();
                     ElasticsearchConfig config = new ElasticsearchConfig()
                             .setHosts(List.of(server.getAddress().getHost()))

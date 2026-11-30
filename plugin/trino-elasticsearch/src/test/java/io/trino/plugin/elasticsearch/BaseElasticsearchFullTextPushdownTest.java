@@ -34,7 +34,7 @@ import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Acceptance contract for full-text predicate pushdown shared by the Elasticsearch 7 and 8 connector suites.
+ * Acceptance contract for full-text predicate pushdown shared by the Elasticsearch 8 and 9 connector suites.
  *
  * <p>UNSAFE means that a valid Elasticsearch translation is authoritative: the predicate is fully pushed and Trino
  * does not keep an exact SQL residual merely to preserve SQL string semantics. Unsupported translations still remain
@@ -235,11 +235,17 @@ public abstract class BaseElasticsearchFullTextPushdownTest
                     .skipResultsCorrectnessCheckForPushdown()
                     .isFullyPushedDown();
 
-            // An independent predicate on the same column must remain a Trino residual. The LIKE-derived range may be
-            // removed only when the prefix LIKE is the sole predicate contributing semantics for this column.
-            assertThat(query(unsafeFullText, "SELECT text_column FROM " + indexName + " WHERE text_column LIKE 'soome te%' AND text_column > 'soome tea'"))
+            // The independent comparison must survive prefix LIKE pushdown, either locally or as an exact script.
+            Session withoutScalarScripts = Session.builder(unsafeFullText)
+                    .setCatalogSessionProperty(catalogName, "scalar_script_pushdown_enabled", "false")
+                    .build();
+            String prefixAndComparison = "SELECT text_column FROM " + indexName + " WHERE text_column LIKE 'soome te%' AND text_column > 'soome tea'";
+            assertThat(query(withoutScalarScripts, prefixAndComparison))
                     .matches("VALUES VARCHAR 'soome tex\\t'")
                     .isNotFullyPushedDown(FilterNode.class);
+            assertThat(query(unsafeFullText, prefixAndComparison))
+                    .matches("VALUES VARCHAR 'soome tex\\t'")
+                    .isFullyPushedDown();
 
             assertThat(query(
                     """
@@ -410,6 +416,61 @@ public abstract class BaseElasticsearchFullTextPushdownTest
             String grouped = "SELECT id, count(*) FROM " + indexName + " WHERE length(trim(comment)) > 3 GROUP BY id";
             assertEqualsIgnoreOrder(computeActual(enabled, grouped).getMaterializedRows(), computeActual(local, grouped).getMaterializedRows());
             assertThat(query(nativeOnly, "SELECT id FROM " + indexName + " WHERE length(trim(comment)) > 3")).isNotFullyPushedDown(FilterNode.class);
+        }
+        finally {
+            deleteIndex(indexName);
+        }
+    }
+
+    @Test
+    public void testKeywordLowerAndUpperLikeUseCaseInsensitiveRegexp()
+            throws IOException
+    {
+        String indexName = "keyword_case_like_" + randomNameSuffix();
+        createIndex(indexName,
+                """
+                {"properties":{
+                  "word":{"type":"keyword","fields":{"text":{"type":"text"}}},
+                  "id":{"type":"keyword"}
+                }}
+                """);
+        try {
+            index(indexName, ImmutableMap.of("id", "1", "word", "NAM1"));
+            index(indexName, ImmutableMap.of("id", "2", "word", "Nam1"));
+            index(indexName, ImmutableMap.of("id", "3", "word", "nam1"));
+            index(indexName, ImmutableMap.of("id", "4", "word", "A11"));
+            index(indexName, ImmutableMap.of("id", "5"));
+            index(indexName, ImmutableMap.of("id", "6", "word", "Nam_1%"));
+            index(indexName, ImmutableMap.of("id", "7", "word", "ĐẶNG1"));
+            String catalog = getSession().getCatalog().orElseThrow();
+            for (boolean scripts : List.of(false, true)) {
+                Session unsafe = Session.builder(getSession())
+                        .setCatalogSessionProperty(catalog, "full_text_pushdown_mode", "UNSAFE")
+                        .setCatalogSessionProperty(catalog, "scalar_script_pushdown_enabled", Boolean.toString(scripts))
+                        .build();
+                // The pattern intentionally uses the opposite case. A retained SQL residual would reject these rows.
+                assertThat(query(unsafe, "SELECT id FROM " + indexName + " WHERE lower(word) LIKE '%NAM1%'"))
+                        .matches("VALUES VARCHAR '1', '2', '3'")
+                        .skipResultsCorrectnessCheckForPushdown()
+                        .isFullyPushedDown();
+                assertThat(query(unsafe, "SELECT id FROM " + indexName + " WHERE upper(word) LIKE '%nam1%'"))
+                        .matches("VALUES VARCHAR '1', '2', '3'")
+                        .skipResultsCorrectnessCheckForPushdown()
+                        .isFullyPushedDown();
+                assertThat(query(unsafe, "SELECT id FROM " + indexName + " WHERE lower(word) LIKE '%nam!_1!%%' ESCAPE '!'"))
+                        .matches("VALUES VARCHAR '6'").isFullyPushedDown();
+                assertThat(query(unsafe, "SELECT id FROM " + indexName + " WHERE upper(word) LIKE '%1%'"))
+                        .matches("VALUES VARCHAR '1', '2', '3', '4', '6', '7'").isFullyPushedDown();
+                assertThat(query(unsafe, "SELECT count(*) FROM (SELECT id FROM " + indexName + " WHERE lower(word) LIKE '%1%' LIMIT 2)"))
+                        .matches("VALUES BIGINT '2'");
+            }
+            for (String mode : List.of("SAFE", "DISABLED")) {
+                Session safe = Session.builder(getSession()).setCatalogSessionProperty(catalog, "full_text_pushdown_mode", mode).build();
+                assertThat(query(safe, "SELECT id FROM " + indexName + " WHERE lower(word) LIKE '%NAM1%'"))
+                        .matches("SELECT VARCHAR 'unused' WHERE false");
+                assertThat(query(safe, "SELECT id FROM " + indexName + " WHERE upper(word) LIKE '%nam1%'"))
+                        .matches("SELECT VARCHAR 'unused' WHERE false");
+            }
         }
         finally {
             deleteIndex(indexName);

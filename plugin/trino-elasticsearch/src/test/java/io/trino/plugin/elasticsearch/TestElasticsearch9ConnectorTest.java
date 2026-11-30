@@ -14,22 +14,15 @@
 package io.trino.plugin.elasticsearch;
 
 import java.io.IOException;
-import java.util.Map;
 
-import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_7_IMAGE;
+import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_9_IMAGE;
 
-public class TestElasticsearch7PointInTimeConnectorTest
+public class TestElasticsearch9ConnectorTest
         extends BaseElasticsearchParallelConnectorTest
 {
-    public TestElasticsearch7PointInTimeConnectorTest()
+    public TestElasticsearch9ConnectorTest()
             throws IOException
     {
-        super(new ElasticsearchServer(ELASTICSEARCH_7_IMAGE));
-    }
-
-    @Override
-    protected Map<String, String> connectorProperties()
-    {
-        return Map.of("elasticsearch.search-strategy", "PIT", "elasticsearch.scroll-size", "100", "elasticsearch.response-decoder", "STREAMING");
+        super(new ElasticsearchServer(ELASTICSEARCH_9_IMAGE));
     }
 }
