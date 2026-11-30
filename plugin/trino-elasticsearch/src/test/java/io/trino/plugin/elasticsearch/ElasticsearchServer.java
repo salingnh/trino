@@ -53,8 +53,8 @@ import static org.testcontainers.utility.MountableFile.forHostPath;
 public class ElasticsearchServer
         implements Closeable
 {
-    public static final String ELASTICSEARCH_7_IMAGE = "elasticsearch:7.17.27";
     public static final String ELASTICSEARCH_8_IMAGE = "elasticsearch:8.11.3";
+    public static final String ELASTICSEARCH_9_IMAGE = "elasticsearch:9.5.6";
 
     private final Path configurationPath;
     private final ElasticsearchContainer container;

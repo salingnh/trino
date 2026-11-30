@@ -289,7 +289,7 @@ public abstract class BaseElasticsearchConnectorTest
     }
 
     @Test
-    public void testSignedZeroQueryShapesRemainLocal()
+    public void testSignedZeroQueryShapes()
             throws IOException
     {
         String name = "signed_zero_" + randomNameSuffix();
@@ -300,10 +300,18 @@ public abstract class BaseElasticsearchConnectorTest
             index(name, Map.of("id", 3));
             Session disabled = Session.builder(getSession())
                     .setCatalogSessionProperty("elasticsearch", "aggregation_pushdown_enabled", "false").build();
+            Session withoutScalarScripts = Session.builder(getSession())
+                    .setCatalogSessionProperty("elasticsearch", "scalar_script_pushdown_enabled", "false")
+                    .build();
             for (String column : List.of("d", "f")) {
-                assertThat(query("SELECT id FROM " + name + " WHERE " + column + " = 0.0"))
+                String equality = "SELECT id FROM " + name + " WHERE " + column + " = 0.0";
+                // Native term queries distinguish signed zeros. Painless preserves SQL equality for both signs.
+                assertThat(query(withoutScalarScripts, equality))
                         .matches("VALUES 1, 2")
                         .isNotFullyPushedDown(FilterNode.class);
+                assertThat(query(equality))
+                        .matches("VALUES 1, 2")
+                        .isFullyPushedDown();
                 assertThat(query("SELECT " + column + ", count(*) FROM " + name + " GROUP BY " + column))
                         .matches(disabled, "SELECT " + column + ", count(*) FROM " + name + " GROUP BY " + column)
                         .isNotFullyPushedDown(AggregationNode.class);

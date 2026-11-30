@@ -15,14 +15,14 @@ package io.trino.plugin.elasticsearch;
 
 import java.io.IOException;
 
-import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_7_IMAGE;
+import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_9_IMAGE;
 
-public class TestElasticsearch7ConnectorTest
+public class TestElasticsearch9ConnectorTest
         extends BaseElasticsearchParallelConnectorTest
 {
-    public TestElasticsearch7ConnectorTest()
+    public TestElasticsearch9ConnectorTest()
             throws IOException
     {
-        super(new ElasticsearchServer(ELASTICSEARCH_7_IMAGE));
+        super(new ElasticsearchServer(ELASTICSEARCH_9_IMAGE));
     }
 }
