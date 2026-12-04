@@ -128,6 +128,7 @@ public class ElasticsearchClient
     private final int scrollSize;
     private final boolean pointInTimeSearchEnabled;
     private volatile boolean pointInTimeSupported;
+    private volatile Boolean docValuePatternQueriesSupported;
     private final Duration scrollTimeout;
     private final int requestTimeoutMillis;
     private final int statisticsRequestTimeoutMillis;
@@ -788,7 +789,8 @@ public class ElasticsearchClient
                                 Optional.empty(),
                                 aggregatable && IndexMetadata.PrimitiveType.isDocValueType(type),
                                 sourceValueSemanticsExact,
-                                value.path("index").asBoolean(true));
+                                value.path("index").asBoolean(true),
+                                type.equals("keyword") && !value.path("index").asBoolean(true) && aggregatable && supportsDocValuePatternQueries());
                     }
                     result.add(new IndexMetadata.Field(asRawJson, isArray, name, primitiveType));
                 }
@@ -897,7 +899,7 @@ public class ElasticsearchClient
     {
         ObjectNode searchBody = searchBody(query, fields, documentFields, sort, limit);
         if (!runtimeMappings.isEmpty()) {
-            searchBody.set("runtime_mappings", runtimeMappings);
+            searchBody.withObject("runtime_mappings").setAll((ObjectNode) runtimeMappings);
         }
 
         LOG.debug("Begin search: %s:%s, query: %s", index, shard, searchBody);
@@ -958,7 +960,14 @@ public class ElasticsearchClient
 
         if (!documentFields.isEmpty()) {
             ArrayNode docFields = JSON.arrayNode();
+            ArrayNode runtimeFields = JSON.arrayNode();
+            ObjectNode runtimeMappings = JSON.objectNode();
             documentFields.forEach(field -> {
+                if (field.runtimeMapping().isPresent()) {
+                    runtimeFields.add(field.name());
+                    runtimeMappings.set(field.name(), field.runtimeMapping().orElseThrow());
+                    return;
+                }
                 if (field.format().isPresent()) {
                     docFields.addObject().put("field", field.name()).put("format", field.format().orElseThrow());
                 }
@@ -966,24 +975,60 @@ public class ElasticsearchClient
                     docFields.add(field.name());
                 }
             });
-            searchBody.set("docvalue_fields", docFields);
+            if (!docFields.isEmpty()) {
+                searchBody.set("docvalue_fields", docFields);
+            }
+            if (!runtimeFields.isEmpty()) {
+                searchBody.set("fields", runtimeFields);
+                searchBody.set("runtime_mappings", runtimeMappings);
+            }
         }
 
         return searchBody;
     }
 
-    public record DocValueField(String name, Optional<String> format)
+    public record DocValueField(String name, Optional<String> format, Optional<JsonNode> runtimeMapping)
     {
         public DocValueField(String name)
         {
-            this(name, Optional.empty());
+            this(name, Optional.empty(), Optional.empty());
+        }
+
+        public DocValueField(String name, Optional<String> format)
+        {
+            this(name, format, Optional.empty());
         }
 
         public DocValueField
         {
+            requireNonNull(runtimeMapping, "runtimeMapping is null");
             requireNonNull(name, "name is null");
             requireNonNull(format, "format is null");
         }
+    }
+
+    private boolean supportsDocValuePatternQueries()
+    {
+        Boolean supported = docValuePatternQueriesSupported;
+        if (supported == null) {
+            try {
+                supported = doRequest("/", response -> {
+                    try {
+                        String version = JSON_MAPPER.readTree(response).path("version").path("number").asText();
+                        return version.startsWith("8.") || version.startsWith("9.");
+                    }
+                    catch (IOException e) {
+                        throw new TrinoException(ELASTICSEARCH_INVALID_RESPONSE, e);
+                    }
+                });
+            }
+            catch (TrinoException e) {
+                LOG.debug(e, "Unable to establish doc-values pattern query support");
+                supported = false;
+            }
+            docValuePatternQueriesSupported = supported;
+        }
+        return supported;
     }
 
     public boolean isPointInTimeSearchEnabled()
@@ -996,8 +1041,8 @@ public class ElasticsearchClient
         if (!pointInTimeSupported) {
             JsonNode info = pointInTimeRequest("GET", "/", JSON.objectNode());
             String[] version = info.path("version").path("number").asText().split("\\.");
-            if (version.length < 2 || !(version[0].equals("8") || (version[0].equals("7") && Integer.parseInt(version[1]) >= 17))) {
-                throw new TrinoException(ELASTICSEARCH_QUERY_FAILURE, "PIT search requires Elasticsearch 7.17 or 8.x; use SCROLL for this cluster");
+            if (version.length < 2 || !(version[0].equals("9") || version[0].equals("8") || (version[0].equals("7") && Integer.parseInt(version[1]) >= 17))) {
+                throw new TrinoException(ELASTICSEARCH_QUERY_FAILURE, "PIT search requires Elasticsearch 7.17, 8.x, or 9.x; use SCROLL for this cluster");
             }
             pointInTimeSupported = true;
         }
@@ -1038,7 +1083,7 @@ public class ElasticsearchClient
     {
         ObjectNode body = searchBody(query, fields, documentFields, sort, limit);
         if (!runtimeMappings.isEmpty()) {
-            body.set("runtime_mappings", runtimeMappings);
+            body.withObject("runtime_mappings").setAll((ObjectNode) runtimeMappings);
         }
         body.set("pit", JSON.objectNode().put("id", id).put("keep_alive", scrollTimeout.toMillis() + "ms"));
         body.put("track_total_hits", false);

@@ -13,13 +13,332 @@
  */
 package io.trino.plugin.elasticsearch;
 
+import java.util.Set;
+
 final class ElasticsearchScriptFunctions
 {
     private ElasticsearchScriptFunctions() {}
 
+    static String extensions(Set<ElasticsearchFunctionRegistry.Family> families)
+    {
+        StringBuilder source = new StringBuilder();
+        for (var family : families) {
+            source.append(switch (family) {
+                case TRANSCENDENTAL -> TRANSCENDENTAL;
+                case BITWISE -> BITWISE;
+                case BINARY -> BINARY;
+                case TEMPORAL_FORMAT -> TEMPORAL_FORMAT;
+                case JSON -> JSON;
+                case LITERAL_REGEX -> LITERAL_REGEX;
+            });
+        }
+        return source.toString();
+    }
+
+    private static final String TRANSCENDENTAL =
+            """
+            def sqlTranscendental(def value, def argument, int operation) {
+                if (value == null || argument == null) return null;
+                double a = (double) value; double b = (double) argument;
+                if (operation == 0) return Math.sin(a);
+                if (operation == 1) return Math.cos(a);
+                if (operation == 2) return Math.log(a);
+                if (operation == 3) return Math.log(a) / Math.log(2);
+                if (operation == 4) return Math.log10(a);
+                if (operation == 5) return Math.log(b) / Math.log(a);
+                if (operation == 6) return Math.tan(a);
+                if (operation == 7) return Math.asin(a);
+                if (operation == 8) return Math.acos(a);
+                if (operation == 9) return Math.atan(a);
+                if (operation == 10) return Math.atan2(a,b);
+                if (operation == 11) return Math.sinh(a);
+                if (operation == 12) return Math.cosh(a);
+                if (operation == 13) return Math.tanh(a);
+                if (operation == 14) return Math.exp(a);
+                if (operation == 15) return Math.toDegrees(a);
+                if (operation == 16) return Math.toRadians(a);
+                throw new IllegalArgumentException('Unsupported math operation');
+            }
+            """;
+
+    private static final String BITWISE =
+            """
+            def sqlBitwise(def value, def argument, int operation, int width) {
+                if (value == null || argument == null) return null;
+                long a = (long) value; long b = (long) argument;
+                if (operation == 0) return ~a;
+                if (operation == 1) return a & b;
+                if (operation == 2) return a | b;
+                if (operation == 3) return a ^ b;
+                if (operation == 4) {
+                    if (b == 64) return Long.bitCount(a);
+                    if (b < 2 || b > 64 || a > (1L << (b - 1)) - 1 || a < -(1L << (b - 1))) throw new ArithmeticException('Invalid bit_count argument');
+                    return Long.bitCount(a & ((1L << b) - 1));
+                }
+                if (b >= 64) return operation == 7 && a < 0 ? -1L : 0L;
+                if (operation == 6 && b == 0) return a;
+                long mask = width == 64 ? -1L : (1L << width) - 1;
+                if (operation == 6) return (a & mask) >>> b;
+                if (operation == 7) return a >> b;
+                long result = a << b;
+                if (width == 64) return result;
+                long sign = 1L << (width - 1);
+                return (result & sign) == 0 ? result & mask : result | ~mask;
+            }
+            """;
+
+    private static final String BINARY =
+            """
+            def sqlBinary(def value, int operation) {
+                if (value == null) return null;
+                if (operation == 5) return (long) ((byte[]) value).length;
+                if (operation == 4) {
+                    if (((String) value).length() > 262144) throw new IllegalArgumentException('Binary resource guard');
+                    String text = (String) value; byte[] bytes = new byte[text.length() * 3]; int output = 0;
+                    for (int i = 0; i < text.length();) {
+                        int c = text.codePointAt(i); i += Character.charCount(c);
+                        if (c >= 55296 && c <= 57343) throw new IllegalArgumentException('UTF8 equivalence guard');
+                        if (c < 128) bytes[output++] = (byte) c;
+                        else if (c < 2048) { bytes[output++] = (byte) (192 | (c >>> 6)); bytes[output++] = (byte) (128 | (c & 63)); }
+                        else if (c < 65536) { bytes[output++] = (byte) (224 | (c >>> 12)); bytes[output++] = (byte) (128 | ((c >>> 6) & 63)); bytes[output++] = (byte) (128 | (c & 63)); }
+                        else { bytes[output++] = (byte) (240 | (c >>> 18)); bytes[output++] = (byte) (128 | ((c >>> 12) & 63)); bytes[output++] = (byte) (128 | ((c >>> 6) & 63)); bytes[output++] = (byte) (128 | (c & 63)); }
+                    }
+                    byte[] result = new byte[output]; for (int i = 0; i < output; i++) result[i] = bytes[i];
+                    return result;
+                }
+                if (operation == 0) {
+                    byte[] bytes = (byte[]) value;
+                    if (bytes.length > 524288) throw new IllegalArgumentException('Binary resource guard');
+                    String digits = '0123456789ABCDEF'; StringBuilder result = new StringBuilder();
+                    for (int i = 0; i < bytes.length; i++) { int b = bytes[i] & 255; result.append(digits.charAt(b >>> 4)).append(digits.charAt(b & 15)); }
+                    return result.toString();
+                }
+                String alphabet = (operation == 6 || operation == 7) ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                if (operation == 2 || operation == 6) {
+                    byte[] bytes = (byte[]) value;
+                    if (bytes.length > 524288) throw new IllegalArgumentException('Binary resource guard');
+                    StringBuilder result = new StringBuilder();
+                    for (int i = 0; i < bytes.length; i += 3) {
+                        int a = bytes[i] & 255; int b = i + 1 < bytes.length ? bytes[i + 1] & 255 : 0; int c = i + 2 < bytes.length ? bytes[i + 2] & 255 : 0;
+                        result.append(alphabet.charAt(a >>> 2)).append(alphabet.charAt(((a & 3) << 4) | (b >>> 4)));
+                        if (i + 1 < bytes.length) result.append(alphabet.charAt(((b & 15) << 2) | (c >>> 6))); else result.append('=');
+                        if (i + 2 < bytes.length) result.append(alphabet.charAt(c & 63)); else result.append('=');
+                    }
+                    return result.toString();
+                }
+                String text;
+                if (value instanceof String) text = (String) value;
+                else {
+                    byte[] bytes = (byte[]) value; StringBuilder ascii = new StringBuilder();
+                    if (bytes.length > 1048576) throw new IllegalArgumentException('Binary resource guard');
+                    for (int i = 0; i < bytes.length; i++) ascii.append((char) (bytes[i] & 255));
+                    text = ascii.toString();
+                }
+                if (text.length() > 1048576) throw new IllegalArgumentException('Binary resource guard');
+                if (operation == 1) {
+                    if (text.length() % 2 != 0) throw new IllegalArgumentException('Invalid hex length');
+                    byte[] result = new byte[text.length() / 2]; String digits = '0123456789abcdef';
+                    for (int i = 0; i < result.length; i++) {
+                        int a = digits.indexOf(text.substring(2 * i, 2 * i + 1).toLowerCase(Locale.ROOT)); int b = digits.indexOf(text.substring(2 * i + 1, 2 * i + 2).toLowerCase(Locale.ROOT));
+                        if (a < 0 || b < 0) throw new IllegalArgumentException('Invalid hex digit');
+                        result[i] = (byte) ((a << 4) | b);
+                    }
+                    return result;
+                }
+                int length = text.length(); int padding = 0;
+                while (length > 0 && text.charAt(length - 1) == 61) { padding++; length--; }
+                if (padding > 2 || length % 4 == 1 || (padding > 0 && (text.length() % 4 != 0 || (length % 4 == 2 ? padding != 2 : length % 4 == 3 ? padding != 1 : true)))) throw new IllegalArgumentException('Invalid base64 padding');
+                byte[] result = new byte[length * 6 / 8]; int bits = 0; int accumulator = 0; int output = 0;
+                for (int i = 0; i < length; i++) {
+                    int digit = alphabet.indexOf(text.substring(i, i + 1));
+                    if (digit < 0) throw new IllegalArgumentException('Invalid base64 digit');
+                    accumulator = (accumulator << 6) | digit; bits += 6;
+                    if (bits >= 8) { bits -= 8; result[output++] = (byte) (accumulator >>> bits); }
+                }
+                return result;
+            }
+            """;
+
+    private static final String TEMPORAL_FORMAT =
+            """
+            def sqlZonedParse(def value) {
+                if (value == null) return null;
+                String text = (String) value; String shape = '0000-00-00 00:00:00';
+                if (text.length() != 25 || text.charAt(19) != 32 || (text.charAt(20) != 43 && text.charAt(20) != 45)) throw new IllegalArgumentException('Zoned parsing equivalence guard');
+                for (int i = 0; i < 25; i++) {
+                    if (i == 19 || i == 20) continue;
+                    int c = text.charAt(i);
+                    if (i < 19 && shape.charAt(i) != 48) {
+                        if (c != shape.charAt(i)) throw new IllegalArgumentException('Zoned parsing equivalence guard');
+                    }
+                    else if (c < 48 || c > 57) throw new IllegalArgumentException('Zoned parsing equivalence guard');
+                }
+                def formatter = java.time.format.DateTimeFormatter.ofPattern('uuuu-MM-dd HH:mm:ss xx', Locale.ENGLISH).withResolverStyle(java.time.format.ResolverStyle.STRICT);
+                def time = java.time.OffsetDateTime.parse(text, formatter);
+                if (Math.abs(time.getOffset().getTotalSeconds()) > 50400) throw new IllegalArgumentException('Unsupported SQL time zone offset');
+                return [time.toInstant().toEpochMilli(), time.getOffset().getId()];
+            }
+            def sqlZonedFormat(def value, def pattern) {
+                if (value == null || pattern == null) return null;
+                List time = (List) value; String zone = (String) time.get(1);
+                if (!zone.equals('UTC') && !zone.equals('Z') && !zone.startsWith('+') && !zone.startsWith('-')) throw new IllegalArgumentException('Zoned formatting equivalence guard');
+                def date = Instant.ofEpochMilli((long) time.get(0)).atZone(ZoneId.of(zone));
+                if (date.getYear() < 0 || date.getYear() > 9999) throw new IllegalArgumentException('Zoned formatting equivalence guard');
+                return date.format(java.time.format.DateTimeFormatter.ofPattern((String) pattern, Locale.ENGLISH));
+            }
+            def sqlTemporalFormat(def value, def format, boolean parse, long scale) {
+                if (value == null || format == null) return null;
+                String pattern = (String) format;
+                def formatter = java.time.format.DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH).withResolverStyle(java.time.format.ResolverStyle.STRICT);
+                if (parse) {
+                    String text = (String) value;
+                    if (text.length() != pattern.length()) throw new IllegalArgumentException('Date parsing equivalence guard');
+                    for (int i = 0; i < pattern.length(); i++) {
+                        char expected = pattern.charAt(i); char actual = text.charAt(i);
+                        if (Character.isLetter(expected)) {
+                            if (actual < 48 || actual > 57) throw new IllegalArgumentException('Date parsing equivalence guard');
+                        }
+                        else if (actual != expected) throw new IllegalArgumentException('Date parsing equivalence guard');
+                    }
+                    def dateTime;
+                    if (pattern.indexOf('H') >= 0) dateTime = LocalDateTime.parse(text, formatter);
+                    else dateTime = LocalDate.parse(text, formatter).atStartOfDay();
+                    return BigInteger.valueOf(dateTime.toInstant(ZoneOffset.UTC).toEpochMilli()).multiply(BigInteger.valueOf(scale)).longValueExact();
+                }
+                long micros = (long) value;
+                long millis = micros / scale;
+                long remainder = micros % scale;
+                if (remainder >= (scale + 1) / 2) millis++;
+                else if (remainder < -(scale / 2)) millis--;
+                def dateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneOffset.UTC);
+                if (dateTime.getYear() < 0 || dateTime.getYear() > 9999) throw new IllegalArgumentException('Date formatting equivalence guard');
+                return dateTime.format(formatter);
+            }
+            """;
+
+    private static final String JSON =
+            """
+            int sqlJsonSpace(String text, int position) {
+                while (position < text.length()) {
+                    int c = text.charAt(position);
+                    if (c != 32 && c != 9 && c != 10 && c != 13) break;
+                    position++;
+                }
+                return position;
+            }
+            String sqlJsonString(String text, int[] cursor) {
+                int position = cursor[0];
+                if (position >= text.length() || text.charAt(position) != 34) throw new IllegalArgumentException('JSON equivalence guard');
+                int start = ++position;
+                while (position < text.length() && text.charAt(position) != 34) {
+                    int c = text.charAt(position++);
+                    if (c == 92 || c < 32 || (c >= 55296 && c <= 57343)) throw new IllegalArgumentException('JSON equivalence guard');
+                }
+                if (position == text.length()) throw new IllegalArgumentException('JSON equivalence guard');
+                cursor[0] = position + 1;
+                return text.substring(start, position);
+            }
+            def sqlJsonValue(String text, int[] cursor) {
+                int position = sqlJsonSpace(text, cursor[0]);
+                if (position >= text.length()) throw new IllegalArgumentException('JSON equivalence guard');
+                cursor[0] = position;
+                if (text.charAt(position) == 34) return sqlJsonString(text, cursor);
+                for (String literal : ['true', 'false', 'null']) {
+                    if (text.startsWith(literal, position)) {
+                        cursor[0] = position + literal.length();
+                        return literal.equals('null') ? null : literal;
+                    }
+                }
+                int start = position;
+                if (text.charAt(position) == 45) position++;
+                if (position >= text.length() || text.charAt(position) < 48 || text.charAt(position) > 57) throw new IllegalArgumentException('JSON equivalence guard');
+                if (text.charAt(position) == 48) position++;
+                else while (position < text.length() && text.charAt(position) >= 48 && text.charAt(position) <= 57) position++;
+                if (position < text.length() && text.charAt(position) == 46) {
+                    int digits = ++position;
+                    while (position < text.length() && text.charAt(position) >= 48 && text.charAt(position) <= 57) position++;
+                    if (position == digits) throw new IllegalArgumentException('JSON equivalence guard');
+                }
+                if (position < text.length() && (text.charAt(position) == 101 || text.charAt(position) == 69)) {
+                    position++;
+                    if (position < text.length() && (text.charAt(position) == 43 || text.charAt(position) == 45)) position++;
+                    int digits = position;
+                    while (position < text.length() && text.charAt(position) >= 48 && text.charAt(position) <= 57) position++;
+                    if (position == digits) throw new IllegalArgumentException('JSON equivalence guard');
+                }
+                cursor[0] = position;
+                return text.substring(start, position);
+            }
+            def sqlJsonScalar(def value, def path) {
+                if (value == null || path == null) return null;
+                String text = (String) value;
+                if (text.length() > 16384) throw new IllegalArgumentException('JSON resource guard');
+                int position = sqlJsonSpace(text, 0);
+                if (position >= text.length() || text.charAt(position++) != 123) throw new IllegalArgumentException('JSON equivalence guard');
+                Map fields = new HashMap();
+                position = sqlJsonSpace(text, position);
+                if (position < text.length() && text.charAt(position) != 125) {
+                    while (true) {
+                        int[] cursor = new int[] {sqlJsonSpace(text, position)};
+                        String key = sqlJsonString(text, cursor);
+                        position = sqlJsonSpace(text, cursor[0]);
+                        if (position >= text.length() || text.charAt(position++) != 58) throw new IllegalArgumentException('JSON equivalence guard');
+                        cursor[0] = position;
+                        def scalar = sqlJsonValue(text, cursor);
+                        if (fields.containsKey(key) || fields.size() >= 128) throw new IllegalArgumentException('JSON equivalence guard');
+                        fields.put(key, scalar);
+                        position = sqlJsonSpace(text, cursor[0]);
+                        if (position >= text.length()) throw new IllegalArgumentException('JSON equivalence guard');
+                        if (text.charAt(position) != 44) break;
+                        position++;
+                    }
+                }
+                if (position >= text.length() || text.charAt(position++) != 125 || sqlJsonSpace(text, position) != text.length()) throw new IllegalArgumentException('JSON equivalence guard');
+                return fields.get(((String) path).substring(2));
+            }
+            """;
+
+    private static final String LITERAL_REGEX =
+            """
+            def sqlCardinality(def value) { if (value == null) return null; return (long) ((List) value).size(); }
+            def sqlLiteralRegex(def value, def pattern, def replacement, int operation) {
+                if (value == null || pattern == null || replacement == null) return null;
+                String text = (String) value; String literal = (String) pattern;
+                if (operation == 0) return text.indexOf(literal) < 0 ? null : literal;
+                if (operation == 1) return sqlString(text, literal, replacement, 6);
+                if (text.length() > 262144) throw new IllegalArgumentException('Regex split resource guard');
+                List result = new ArrayList();
+                if (literal.isEmpty()) {
+                    result.add('');
+                    for (int i = 0; i < text.length();) {
+                        int next = i + Character.charCount(text.codePointAt(i));
+                        result.add(text.substring(i, next)); i = next;
+                    }
+                    result.add('');
+                    return result;
+                }
+                int start = 0;
+                while (true) {
+                    int next = text.indexOf(literal, start);
+                    if (next < 0) break;
+                    result.add(text.substring(start, next));
+                    start = next + literal.length();
+                }
+                result.add(text.substring(start));
+                return result;
+            }
+            """;
+
     static final String SOURCE =
             """
 
+            int sqlBinaryCompare(byte[] left, byte[] right) {
+                for (int i = 0; i < Math.min(left.length, right.length); i++) {
+                    int a = left[i] & 255; int b = right[i] & 255;
+                    if (a != b) return a < b ? -1 : 1;
+                }
+                return Integer.compare(left.length, right.length);
+            }
             Boolean sqlBoolean(def left, def right, int operation) {
                 if (operation == 2) {
                     if (left == null) return null;
@@ -64,6 +383,8 @@ final class ElasticsearchScriptFunctions
                 }
                 else if (kind == 3) compared = ((BigDecimal) left).compareTo((BigDecimal) right);
                 else if (kind == 4) compared = sqlStringCompare((String) left, (String) right);
+                else if (kind == 6) compared = sqlBinaryCompare((byte[]) left, (byte[]) right);
+                else if (kind == 7) compared = Long.compare((long) ((List) left).get(0), (long) ((List) right).get(0));
                 else compared = Boolean.compare((boolean) left, (boolean) right);
                 if (operation == 0 || operation == 6) return compared == 0;
                 if (operation == 1) return compared != 0;
@@ -150,6 +471,20 @@ final class ElasticsearchScriptFunctions
                     if (target == 0) {
                         if (from == 0) return sqlLongCheck(new BigInteger(value.toString()), minimum, maximum);
                         if (from == 3) return sqlLongCheck(((BigDecimal) value).setScale(0, RoundingMode.HALF_UP).toBigIntegerExact(), minimum, maximum);
+                        if (from == 1 || from == 2) {
+                            double number = (double) value;
+                            if (Double.isNaN(number)) throw new ArithmeticException('Cannot cast NaN');
+                            long rounded;
+                            if (minimum == Long.MIN_VALUE && maximum == Long.MAX_VALUE) {
+                                double absolute = Math.abs(number); double floor = Math.floor(absolute);
+                                double result = Math.copySign(floor + (absolute - floor >= 0.5 ? 1 : 0), number);
+                                if (!(result >= -9.223372036854776E18 && result < 9.223372036854776E18)) throw new ArithmeticException('Integer overflow');
+                                rounded = (long) result;
+                            }
+                            else rounded = (long) sqlRound(number, 0L);
+                            if (rounded < minimum || rounded > maximum) throw new ArithmeticException('Integer overflow');
+                            return rounded;
+                        }
                         throw new ArithmeticException('Unsupported SQL cast');
                     }
                     if (target == 1) {
@@ -162,7 +497,7 @@ final class ElasticsearchScriptFunctions
                     }
                     BigDecimal number;
                     if (from == 3) number = (BigDecimal) value;
-                    else if (from == 0) number = new BigDecimal(value.toString());
+                    else if (from == 0 || from == 1 || from == 2) number = new BigDecimal(value.toString());
                     else throw new ArithmeticException('Unsupported SQL decimal cast');
                     return sqlDecimalCheck(number, precision, scale);
                 }
@@ -170,6 +505,45 @@ final class ElasticsearchScriptFunctions
                     if (tryCast) return null;
                     throw e;
                 }
+                catch (IllegalArgumentException e) {
+                    if (tryCast) return null;
+                    throw e;
+                }
+            }
+            def sqlExtendedCast(def value, int from, int target, long minimum, long maximum, int precision, int scale, int length, boolean tryCast) {
+                if (value == null) return null;
+                try {
+                    if (target == 4) {
+                        String text = from == 3 ? ((BigDecimal) value).toPlainString() : value.toString();
+                        if (text.codePointCount(0, text.length()) > length) {
+                            if (from != 4) throw new ArithmeticException('Value cannot be represented as VARCHAR');
+                            return text.substring(0, text.offsetByCodePoints(0, length));
+                        }
+                        return text;
+                    }
+                    if (target == 5) {
+                        if (from == 4) {
+                            String text = (String) value;
+                            for (int i = 0; i < text.length(); i++) if (text.charAt(i) > 127) throw new IllegalArgumentException('Invalid boolean');
+                            if (text.equalsIgnoreCase('true') || text.equalsIgnoreCase('t') || text.equals('1')) return true;
+                            if (text.equalsIgnoreCase('false') || text.equalsIgnoreCase('f') || text.equals('0')) return false;
+                            throw new IllegalArgumentException('Invalid boolean');
+                        }
+                        if (from == 3) return ((BigDecimal) value).signum() != 0;
+                        return (double) value != 0;
+                    }
+                    if (from == 5) { value = ((boolean) value) ? 1L : 0L; from = 0; }
+                    if (from == 4) {
+                        String text = (String) value;
+                        if (target == 0) return sqlLongCheck(BigInteger.valueOf(Long.parseLong(text.trim())), minimum, maximum);
+                        if (target == 1) return Float.parseFloat(text);
+                        if (target == 2) return Double.parseDouble(text);
+                        return sqlDecimalCheck(new BigDecimal(text), precision, scale);
+                    }
+                    return sqlCast(value, from, target, minimum, maximum, precision, scale, tryCast);
+                }
+                catch (ArithmeticException e) { if (tryCast) return null; throw e; }
+                catch (IllegalArgumentException e) { if (tryCast) return null; throw e; }
             }
             double sqlRound(double number, long decimals) {
                 if (Double.isNaN(number) || Double.isInfinite(number)) return number;

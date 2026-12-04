@@ -1,5 +1,45 @@
 # Elasticsearch query-shape integration lab
 
+The ES8/ES9 expression scaling benchmark is separate from the historical compose
+lab below. It measures the indexed 1% workload and full-scan controls up to ten
+million documents; it does not start or test ES7.
+
+- [English scaling report](EXPRESSION-SCALING-20261126.en.md)
+- [Báo cáo tăng tải tiếng Việt](EXPRESSION-SCALING-20261126.vi.md)
+- Harness: `expression-scaling-benchmark.py`; bounded request recorder:
+  `expression-scaling-proxy.py`; bilingual renderer: `expression-scaling-report.py`.
+
+The scaling harness uses its own labeled containers/network and loopback ports
+19535–19536 and 19591–19593. All three Trino revisions and the PIT catalog use
+the same two-minute Elasticsearch request timeout. The first attempt with the
+ten-second default is preserved separately after a 10M full-scan timeout; its
+timings are excluded from the reports. Stage the three exact artifacts
+(`trino-main-485-SNAPSHOT.jar`, `trino-spi-485-SNAPSHOT.jar`, and
+`trino-elasticsearch-485-SNAPSHOT.zip`) under
+`/opt/es-expression-scaling-20261126/artifacts/`; scripts live in the parent
+directory. Preserve `artifacts/provenance.json` with the source digest, Git base,
+and artifact SHA-256 values. The cached baseline image names are declared in
+`IMAGES` in the harness. On the dedicated test host:
+
+```bash
+python3 expression-scaling-benchmark.py deploy
+# Capture the host before measuring: results/hardware.json must contain
+# lscpu (the JSON object from lscpu -J), uname, and the memory/quota snapshot.
+python3 expression-scaling-benchmark.py run
+python3 expression-scaling-report.py results --out publish
+python3 expression-scaling-benchmark.py cleanup
+```
+
+Keep the executed harness and artifacts unchanged during a measured run.
+The renderer requires a completed matrix, all expected result groups, matching
+artifact hashes, three measured repetitions per group, and correct SQL results.
+When `results/request-timeout-incident.json` is present, it also retains the
+corresponding `results-default-timeout10s-interrupted/` evidence separately.
+The reports contain the configuration matrix and explain the representative
+full-scan controls, local fallbacks, CPU counters, and measurement limits.
+
+## Historical compose lab
+
 This is an isolated, single-node Trino test deployment built from this repository.
 It runs Elasticsearch 7.17.27 and 8.11.3, Scroll/PIT catalogs, configurable-page-size
 catalogs, JMX diagnostics, and an ES8 request-recording/fault-injection proxy.

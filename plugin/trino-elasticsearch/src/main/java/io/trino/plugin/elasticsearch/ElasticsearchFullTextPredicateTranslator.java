@@ -540,21 +540,18 @@ final class ElasticsearchFullTextPredicateTranslator
             return ElasticsearchPredicateTranslation.residual(source, UNSUPPORTED_EXPRESSION);
         }
 
-        Optional<CasePreservingElasticsearchMetadata.RegexpTranslation> translated = CasePreservingElasticsearchMetadata.translateRegexpLike(pattern.toStringUtf8());
+        Optional<ElasticsearchRegexpTranslator.Translation> translated = ElasticsearchRegexpTranslator.translateRegexpLike(pattern.toStringUtf8());
         if (translated.isEmpty()) {
             return ElasticsearchPredicateTranslation.residual(source, UNSUPPORTED_EXPRESSION);
         }
 
-        CasePreservingElasticsearchMetadata.RegexpTranslation translation = translated.orElseThrow();
+        ElasticsearchRegexpTranslator.Translation translation = translated.orElseThrow();
         boolean safePrefilter = column.supportsPredicates() && translation.quality().safeForPrefilter();
         if (fullTextMode == SAFE && !safePrefilter) {
             return ElasticsearchPredicateTranslation.residual(source, FULL_TEXT_SAFE_UNPROVEN);
         }
 
-        // Trino's end anchor also matches before a final newline. Lucene matches the entire indexed term, so
-        // retain a lossless candidate by allowing a suffix and let the residual enforce the original anchor.
-        String remotePattern = fullTextMode == SAFE && pattern.toStringUtf8().endsWith("$") ? translation.pattern() + ".*" : translation.pattern();
-        ElasticsearchRemotePredicate predicate = new ElasticsearchRemotePredicate.Regexp(column.predicateName(), remotePattern);
+        ElasticsearchRemotePredicate predicate = new ElasticsearchRemotePredicate.Regexp(column.predicateName(), translation.pattern());
         if (fullTextMode == SAFE) {
             if (!ElasticsearchPredicateComposer.isWithinRequestBudget(predicate, policy)) {
                 return ElasticsearchPredicateTranslation.residual(source, UNSUPPORTED_EXPRESSION);
@@ -597,6 +594,7 @@ final class ElasticsearchFullTextPredicateTranslator
     {
         return column.supportsPredicates()
                 && column.elasticsearchType() instanceof PrimitiveType primitiveType
+                && primitiveType.supportsPatternQueries()
                 && (primitiveType.name().equalsIgnoreCase("keyword") || primitiveType.keyword().isPresent());
     }
 

@@ -15,7 +15,9 @@ package io.trino.plugin.elasticsearch;
 
 import io.trino.plugin.elasticsearch.client.IndexMetadata.DateTimeType;
 import io.trino.plugin.elasticsearch.client.IndexMetadata.PrimitiveType;
+import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
+import io.trino.plugin.elasticsearch.decoders.VarbinaryDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.expression.Call;
 import io.trino.spi.expression.ConnectorExpression;
@@ -42,8 +44,10 @@ import static io.trino.spi.type.DecimalType.createDecimalType;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
 import static io.trino.spi.type.RealType.REAL;
+import static io.trino.spi.type.TimestampType.TIMESTAMP_MICROS;
 import static io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS;
 import static io.trino.spi.type.TinyintType.TINYINT;
+import static io.trino.spi.type.VarbinaryType.VARBINARY;
 import static io.trino.spi.type.VarcharType.VARCHAR;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -174,6 +178,89 @@ class TestElasticsearchExpressionScriptTranslator
         var result = ElasticsearchExpressionScriptTranslator.translate(source, (Lambda) source.getArguments().get(1), column(VARCHAR), new ElasticsearchPredicateCompositionPolicy(100, 10, 100, 100));
         assertThat(result.orElseThrow().remotePredicate()).isEmpty();
         assertThat(result.orElseThrow().residual()).contains(source);
+    }
+
+    @Test
+    void testTranscendentalAndBitwiseSignatures()
+    {
+        for (String name : ElasticsearchFunctionRegistry.TRANSCENDENTAL) {
+            Call source = anyMatch(DOUBLE, value -> {
+                ConnectorExpression[] arguments = name.equals("log") || name.equals("atan2") ? new ConnectorExpression[] {value, new Constant(2.0, DOUBLE)} : new ConnectorExpression[] {value};
+                return call(BOOLEAN, "$greater_than", call(DOUBLE, name, arguments), new Constant(0.0, DOUBLE));
+            });
+            assertThat(translate(source).orElseThrow().enforcement()).as(name).contains(EXACT);
+        }
+        assertThat(translate(anyMatch(INTEGER, value -> call(BOOLEAN, "$greater_than", call(INTEGER, "sin", value), number(0))))).isEmpty();
+        for (String name : ElasticsearchFunctionRegistry.BITWISE) {
+            Call source = anyMatch(BIGINT, value -> {
+                ConnectorExpression[] arguments = name.equals("bitwise_not") ? new ConnectorExpression[] {value}
+                        : new ConnectorExpression[] {value, new Constant(3L, name.contains("shift") ? INTEGER : BIGINT)};
+                return call(BOOLEAN, "$greater_than", call(BIGINT, name, arguments), new Constant(0L, BIGINT));
+            });
+            assertThat(translate(source).orElseThrow().enforcement()).as(name).contains(name.equals("bit_count") ? PREFILTER : EXACT);
+        }
+    }
+
+    @Test
+    void testLazyTryAndEquivalenceGuards()
+    {
+        var result = translate(anyMatch(INTEGER, value -> call(BOOLEAN, "$greater_than", call(INTEGER, "$try", call(INTEGER, "$divide", number(10), value)), number(1)))).orElseThrow();
+        assertThat(result.enforcement()).contains(EXACT);
+        assertThat(script(result).source()).contains("def sqlLazy0(Map params, def x)", "catch (ArithmeticException e) { return null; }");
+        assertThat(translate(anyMatch(VARCHAR, value -> call(BOOLEAN, "$equal", call(VARCHAR, "$try", call(VARCHAR, "lower", value)), text("a"))))).isEmpty();
+        var cast = translate(anyMatch(VARCHAR, value -> call(BOOLEAN, "$greater_than", call(BIGINT, "$try_cast", value), new Constant(1L, BIGINT)))).orElseThrow();
+        assertThat(cast.enforcement()).contains(EXACT);
+    }
+
+    @Test
+    void testBinaryIntermediateValuesAndNullProof()
+    {
+        var encoded = call(VARCHAR, "to_hex", call(VARBINARY, "to_utf8", new Variable("x", VARCHAR)));
+        var source = anyMatch(VARCHAR, _ -> call(BOOLEAN, "$equal", encoded, text("616263")));
+        assertThat(translate(source).orElseThrow().enforcement()).contains(PREFILTER);
+        assertThat(translate(anyMatch(VARCHAR, value -> call(BOOLEAN, "$is_null", call(VARBINARY, "from_hex", value))))).isEmpty();
+    }
+
+    @Test
+    void testBinarySourcePredicateRetainsResidual()
+    {
+        Variable value = new Variable("value", VARBINARY);
+        var column = new ElasticsearchColumnHandle(List.of("Payload"), VARBINARY, new PrimitiveType("binary"), new VarbinaryDecoder.Descriptor("Payload"), false);
+        var expression = call(BOOLEAN, "$greater_than", call(BIGINT, "length", value), new Constant(1L, BIGINT));
+        var translated = ElasticsearchExpressionScriptTranslator.translateBinarySource(expression, value, column, ElasticsearchPredicateCompositionPolicy.DEFAULT).orElseThrow();
+        assertThat(translated.enforcement()).contains(PREFILTER);
+        assertThat(translated.residual()).contains(expression);
+        assertThat(translated.remotePredicate()).isPresent();
+        assertThat(ElasticsearchExpressionScriptTranslator.translateBinarySource(
+                expression,
+                value,
+                new ElasticsearchColumnHandle(List.of("Payload"), VARBINARY, new PrimitiveType("keyword"), new VarbinaryDecoder.Descriptor("Payload"), false),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT)).isEmpty();
+    }
+
+    @Test
+    void testDateParseAcceptsBuiltinMillisecondPrecisionAndMicroseconds()
+    {
+        for (Type type : List.of(TIMESTAMP_MILLIS, TIMESTAMP_MICROS)) {
+            var translated = translate(anyMatch(VARCHAR, value -> call(
+                    BOOLEAN,
+                    "$greater_than",
+                    call(type, "date_parse", value, text("%Y-%m-%d")),
+                    new Constant(0L, type)))).orElseThrow();
+            assertThat(translated.enforcement()).contains(PREFILTER);
+            assertThat(script(translated).source()).contains("sqlTemporalFormat(");
+        }
+    }
+
+    @Test
+    void testComputedProjectionRequiresNonThrowingTypedExpressions()
+    {
+        Variable value = new Variable("value", DOUBLE);
+        var column = new ElasticsearchColumnHandle(List.of("Value"), DOUBLE, new PrimitiveType("double"), new DoubleDecoder.Descriptor("Value"), true);
+        var projection = ElasticsearchExpressionScriptTranslator.translateProjection(call(DOUBLE, "sin", value), Map.of(value, column), ElasticsearchPredicateCompositionPolicy.DEFAULT).orElseThrow();
+        assertThat(projection.runtimeType()).isEqualTo("double");
+        assertThat(projection.source()).contains("emit(result)", "sqlTranscendental(");
+        assertThat(ElasticsearchExpressionScriptTranslator.translateProjection(call(DOUBLE, "unregistered", value), Map.of(value, column), ElasticsearchPredicateCompositionPolicy.DEFAULT)).isEmpty();
     }
 
     private static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(Call source)

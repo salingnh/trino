@@ -173,7 +173,7 @@ final class ElasticsearchSchemaInference
             boolean aggregatable = fields.stream().allMatch(field -> ((PrimitiveType) field.type()).aggregatable());
             boolean sourceExact = fields.stream().allMatch(field -> ((PrimitiveType) field.type()).sourceValueSemanticsExact());
             boolean indexed = fields.stream().allMatch(field -> ((PrimitiveType) field.type()).indexed());
-            return new Field(false, first.isArray(), first.name(), new PrimitiveType(firstPrimitive.name(), keyword, aggregatable, sourceExact, indexed));
+            return new Field(false, first.isArray(), first.name(), new PrimitiveType(firstPrimitive.name(), keyword, aggregatable, sourceExact, indexed, !indexed && fields.stream().allMatch(field -> ((PrimitiveType) field.type()).supportsPatternQueries())));
         }
         if (first.type() instanceof IndexMetadata.DateTimeType firstDate
                 && fields.stream().allMatch(field -> field.type() instanceof IndexMetadata.DateTimeType date && date.formats().equals(firstDate.formats()))) {

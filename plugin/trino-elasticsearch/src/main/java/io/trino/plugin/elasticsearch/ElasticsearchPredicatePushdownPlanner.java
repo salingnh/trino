@@ -290,7 +290,7 @@ final class ElasticsearchPredicatePushdownPlanner
             return likePredicate.orElseThrow();
         }
 
-        return ElasticsearchPredicateTranslation.unsupported(expression, Reason.UNSUPPORTED_EXPRESSION);
+        return ElasticsearchPredicateTranslation.unsupported(expression, ElasticsearchFunctionRegistry.unsupportedReason(expression));
     }
 
     private static Result localResult(Constraint constraint, List<Decision> decisions)

@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.trino.plugin.elasticsearch.FullTextPushdownMode.SAFE;
@@ -63,6 +64,29 @@ class TestElasticsearchScalarPredicateTranslator
             new VarcharDecoder.Descriptor("Review.Comment"),
             true);
     private static final Map<String, ColumnHandle> ASSIGNMENTS = Map.of("number", NUMBER_COLUMN, "word", WORD_COLUMN);
+
+    @Test
+    void testDocValuesOnlyPrefixRequiresBackendCapability()
+    {
+        for (boolean supported : List.of(false, true)) {
+            var column = new ElasticsearchColumnHandle(
+                    List.of("word"),
+                    VARCHAR,
+                    new PrimitiveType("keyword", Optional.empty(), true, true, false, supported),
+                    new VarcharDecoder.Descriptor("word"),
+                    true);
+            assertThat(column.supportsPredicates()).isEqualTo(supported);
+            var source = call(BOOLEAN, "starts_with", WORD, text("ab"));
+            var result = ElasticsearchPredicatePushdownPlanner.plan(
+                    TestingConnectorSession.builder().build(),
+                    new Constraint(TupleDomain.all(), source, Map.of("word", column)),
+                    SAFE,
+                    ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                    false,
+                    false);
+            assertThat(result.remotePredicate().isPresent()).isEqualTo(supported);
+        }
+    }
 
     @Test
     void testScalarFlagIsIndependentOfArrayFlag()
@@ -127,7 +151,7 @@ class TestElasticsearchScalarPredicateTranslator
     }
 
     @Test
-    void testUnsupportedOrAndCapturedColumnsRemainLocal()
+    void testUnsupportedOrRemainsLocalAndMultipleColumnsUseOneScript()
     {
         Call unsupported = call(BOOLEAN, "$equal", call(INTEGER, "unregistered", NUMBER), number(1));
         assertThat(plan(call(BOOLEAN, "$or", call(BOOLEAN, "$greater_than", NUMBER, number(10)), unsupported), false, true)
@@ -137,13 +161,28 @@ class TestElasticsearchScalarPredicateTranslator
                 TupleDomain.all(),
                 call(BOOLEAN, "$greater_than", call(INTEGER, "$add", NUMBER, other), number(10)),
                 Map.of("number", NUMBER_COLUMN, "other", new ElasticsearchColumnHandle(List.of("Other"), INTEGER, new PrimitiveType("integer"), new IntegerDecoder.Descriptor("Other"), true)));
-        assertThat(ElasticsearchPredicatePushdownPlanner.plan(
-                TestingConnectorSession.builder().build(),
-                constraint,
-                SAFE,
-                ElasticsearchPredicateCompositionPolicy.DEFAULT,
-                false,
-                true).remotePredicate()).isEmpty();
+        var result = ElasticsearchPredicatePushdownPlanner.plan(
+                TestingConnectorSession.builder().build(), constraint, SAFE, ElasticsearchPredicateCompositionPolicy.DEFAULT, false, true);
+        assertThat(result.residualExpressions()).containsExactly(constraint.getExpression());
+        assertThat(result.remotePredicate()).isPresent();
+        var enforced = (ElasticsearchRemotePredicate.Enforced) result.remotePredicate().orElseThrow();
+        assertThat(enforced.enforcement()).isEqualTo(PREFILTER);
+        var script = (ElasticsearchRemotePredicate.ScalarScript) enforced.predicate();
+        assertThat(script.inputFields()).containsExactlyInAnyOrder("Number", "Other");
+        assertThat(script.parameters().values()).contains(ElasticsearchRemotePredicate.Value.of("Number"), ElasticsearchRemotePredicate.Value.of("Other"));
+    }
+
+    @Test
+    void testIndependentColumnsRetainNativeBranches()
+    {
+        Variable other = new Variable("other", DOUBLE);
+        var source = call(BOOLEAN, "$and", call(BOOLEAN, "starts_with", WORD, text("abc")), call(BOOLEAN, "$greater_than", call(DOUBLE, "sin", other), new Constant(0.0, DOUBLE)));
+        var column = new ElasticsearchColumnHandle(List.of("Other"), DOUBLE, new PrimitiveType("double"), new DoubleDecoder.Descriptor("Other"), true);
+        var constraint = new Constraint(TupleDomain.all(), source, Map.of("word", WORD_COLUMN, "other", column));
+        var result = ElasticsearchPredicatePushdownPlanner.plan(TestingConnectorSession.builder().build(), constraint, SAFE, ElasticsearchPredicateCompositionPolicy.DEFAULT, false, true);
+        String query = ElasticsearchRemotePredicateQueryBuilder.build(result.remotePredicate().orElseThrow()).toString();
+        assertThat(query).contains("\"prefix\":", "\"script\":");
+        assertThat(result.residualExpressions()).isEmpty();
     }
 
     @Test

@@ -810,7 +810,7 @@ public class TestElasticsearchArrayPredicateTranslator
                 UNSAFE).orElseThrow();
 
         assertThat(regexpTranslation.remotePredicate()).contains(new ElasticsearchRemotePredicate.Enforced(
-                new ElasticsearchRemotePredicate.Regexp("Tags", ".*(nguyen.*van).*"),
+                new ElasticsearchRemotePredicate.Regexp("Tags", ".*(nguyen[^\n]*van).*"),
                 APPROXIMATE));
         assertThat(groupTranslation.remotePredicate()).contains(new ElasticsearchRemotePredicate.Enforced(
                 new ElasticsearchRemotePredicate.Regexp("Tags", ".*((nguyen|tran)).*"),
@@ -875,7 +875,7 @@ public class TestElasticsearchArrayPredicateTranslator
                         new ElasticsearchRemotePredicate.MatchPhrasePrefix("Tags", "Tran"),
                         APPROXIMATE),
                 new ElasticsearchRemotePredicate.Enforced(
-                        new ElasticsearchRemotePredicate.Regexp("Tags", ".*(Le.*Anh).*"),
+                        new ElasticsearchRemotePredicate.Regexp("Tags", ".*(Le[^\n]*Anh).*"),
                         APPROXIMATE))));
         assertThat(translation.enforcement()).contains(APPROXIMATE);
         assertThat(translation.remaining()).isEmpty();

@@ -201,11 +201,18 @@ public sealed interface ElasticsearchRemotePredicate
         }
     }
 
-    record ScalarScript(String field, String source, Map<String, Value> parameters)
+    record ScalarScript(String field, String source, Map<String, Value> parameters, List<String> inputFields)
             implements ScriptPredicate
     {
+        public ScalarScript(String field, String source, Map<String, Value> parameters)
+        {
+            this(field, source, parameters, List.of(field));
+        }
+
         public ScalarScript
         {
+            inputFields = inputFields == null ? List.of(field) : ImmutableList.copyOf(inputFields);
+            checkArgument(inputFields.contains(field), "script input fields do not contain primary field");
             field = requireField(field);
             requireNonNull(source, "source is null");
             checkArgument(!source.isEmpty(), "script source is empty");

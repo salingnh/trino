@@ -35,6 +35,7 @@ import io.trino.spi.function.CatalogSchemaFunctionName;
 import io.trino.spi.function.OperatorType;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.CharType;
+import io.trino.spi.type.FunctionType;
 import io.trino.spi.type.RowType;
 import io.trino.spi.type.Type;
 import io.trino.spi.type.VarcharType;
@@ -100,6 +101,7 @@ import static io.trino.spi.expression.StandardFunctions.IS_NULL_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.LEGACY_CHAR_TO_VARCHAR_CAST_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.LESS_THAN_OPERATOR_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.LESS_THAN_OR_EQUAL_OPERATOR_FUNCTION_NAME;
+import static io.trino.spi.expression.StandardFunctions.LET_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.MODULO_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.MULTIPLY_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.NEGATE_FUNCTION_NAME;
@@ -109,6 +111,7 @@ import static io.trino.spi.expression.StandardFunctions.NULLIF_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.OR_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.SUBTRACT_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.TRY_CAST_FUNCTION_NAME;
+import static io.trino.spi.expression.StandardFunctions.TRY_FUNCTION_NAME;
 import static io.trino.spi.function.OperatorType.ADD;
 import static io.trino.spi.function.OperatorType.DIVIDE;
 import static io.trino.spi.function.OperatorType.MODULO;
@@ -292,6 +295,21 @@ public final class ConnectorExpressionTranslator
                         ((io.trino.spi.expression.Constant) call.getArguments().getFirst()).getValue(),
                         "engine expression payload is null");
                 return Optional.of(plannerContext.getExpressionCodec().fromJson(payload.toStringUtf8()));
+            }
+
+            if (call.getFunctionName().equals(LET_FUNCTION_NAME) && call.getArguments().size() == 2 && call.getArguments().get(1) instanceof io.trino.spi.expression.Lambda lambda && lambda.getArguments().size() == 1 && lambda.getArguments().getFirst().getType().equals(call.getArguments().getFirst().getType()) && lambda.getBody().getType().equals(call.getType())) {
+                Optional<Expression> value = translate(call.getArguments().getFirst(), lambdaArguments);
+                Optional<Expression> function = translateLambda(lambda, lambdaArguments);
+                if (value.isPresent() && function.orElse(null) instanceof Lambda translated) {
+                    return Optional.of(new Let(translated.arguments().getFirst(), value.orElseThrow(), translated.body()));
+                }
+                return Optional.empty();
+            }
+
+            if (call.getFunctionName().equals(TRY_FUNCTION_NAME) && call.getArguments().size() == 1 && call.getArguments().getFirst().getType().equals(call.getType())) {
+                return translate(call.getArguments().getFirst(), lambdaArguments).map(body -> new Call(
+                        plannerContext.getMetadata().resolveBuiltinFunction(getCharVarcharCoercion(session), "$try", List.of(new FunctionType(List.of(), call.getType()))),
+                        List.of(new Lambda(List.of(), body))));
             }
 
             if (call.getFunctionName().getCatalogSchema().isPresent()) {
@@ -761,10 +779,17 @@ public final class ConnectorExpressionTranslator
                 }
             }
             IrExpressions.NullIf nullIf = matchNullIf(node);
-            if (nullIf == null) {
+            if (nullIf != null) {
+                return translateNullIfPattern(nullIf, node.type(), context);
+            }
+            Optional<ConnectorExpression> value = process(node.value(), context);
+            Optional<ConnectorExpression> body = process(node.body(), context.withoutBindings(List.of(node.name())));
+            if (value.isEmpty() || body.isEmpty()) {
                 return Optional.empty();
             }
-            return translateNullIfPattern(nullIf, node.type(), context);
+            Variable argument = new Variable(node.name().name(), node.name().type());
+            var lambda = new io.trino.spi.expression.Lambda(new FunctionType(List.of(node.name().type()), node.type()), List.of(argument), body.orElseThrow());
+            return Optional.of(new io.trino.spi.expression.Call(node.type(), LET_FUNCTION_NAME, List.of(value.orElseThrow(), lambda)));
         }
 
         private Optional<ConnectorExpression> translateComparison(Type type, Comparison comparison, Context context)
@@ -813,6 +838,16 @@ public final class ConnectorExpressionTranslator
         {
             if (!isComplexExpressionPushdown(session)) {
                 return Optional.empty();
+            }
+
+            // TRY itself is marked non-deterministic to constrain engine rewrites. Its body still goes through
+            // the ordinary translator, which rejects non-deterministic calls. Expose laziness explicitly.
+            if (node.function().name().equals(builtinFunctionName("$try")) && node.arguments().size() == 1) {
+                return process(node.arguments().getFirst(), context)
+                        .filter(io.trino.spi.expression.Lambda.class::isInstance)
+                        .map(io.trino.spi.expression.Lambda.class::cast)
+                        .filter(lambda -> lambda.getArguments().isEmpty())
+                        .map(lambda -> new io.trino.spi.expression.Call(node.type(), TRY_FUNCTION_NAME, List.of(lambda.getBody())));
             }
 
             // Keep non-determinism on engine side to retain awareness of it.

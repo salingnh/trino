@@ -18,6 +18,7 @@ import io.trino.plugin.elasticsearch.client.ElasticsearchClient;
 import io.trino.plugin.elasticsearch.client.ElasticsearchClient.DocValueField;
 import io.trino.plugin.elasticsearch.client.SearchDocument;
 import io.trino.plugin.elasticsearch.decoders.Decoder;
+import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.InferredValueDecoder;
 import io.trino.spi.Page;
 import io.trino.spi.TrinoException;
@@ -97,12 +98,18 @@ public class ScanQueryPageSource
         // This is convenient for types such as DATE, TIMESTAMP, etc, which have multiple possible
         // representations in JSON, but a single normalized representation as doc_field.
         List<DocValueField> documentFields = Stream.concat(
-                        flattenFields(columns).entrySet().stream()
-                                .filter(entry -> entry.getValue().equals(TIMESTAMP_MILLIS))
-                                .map(entry -> new DocValueField(entry.getKey())),
-                        columns.stream()
-                                .filter(column -> column.decoderDescriptor() instanceof InferredValueDecoder.Descriptor inferred && inferred.scalarMode().usesDocValues())
-                                .map(column -> new DocValueField(column.name(), column.type().equals(TIMESTAMP_MILLIS) ? Optional.of("epoch_millis") : Optional.empty())))
+                        columns.stream().filter(column -> column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor)
+                                .map(column -> {
+                                    var expression = (ExpressionDecoder.Descriptor) column.decoderDescriptor();
+                                    return new DocValueField(column.name(), Optional.empty(), Optional.of(ElasticsearchRemotePredicateQueryBuilder.runtimeField(expression.runtimeType(), expression.source(), expression.parameters())));
+                                }),
+                        Stream.concat(
+                                flattenFields(columns).entrySet().stream()
+                                        .filter(entry -> entry.getValue().equals(TIMESTAMP_MILLIS))
+                                        .map(entry -> new DocValueField(entry.getKey())),
+                                columns.stream()
+                                        .filter(column -> column.decoderDescriptor() instanceof InferredValueDecoder.Descriptor inferred && inferred.scalarMode().usesDocValues())
+                                        .map(column -> new DocValueField(column.name(), column.type().equals(TIMESTAMP_MILLIS) ? Optional.of("epoch_millis") : Optional.empty()))))
                 .distinct()
                 .collect(toImmutableList());
 
@@ -114,6 +121,7 @@ public class ScanQueryPageSource
         List<String> requiredFields = columns.stream()
                 .map(ElasticsearchColumnHandle::name)
                 .filter(name -> !isBuiltinColumn(name))
+                .filter(name -> columns.stream().noneMatch(column -> column.name().equals(name) && column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor))
                 .collect(toList());
 
         this.iterator = new SearchExecution(

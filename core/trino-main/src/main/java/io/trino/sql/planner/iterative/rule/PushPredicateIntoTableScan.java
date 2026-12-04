@@ -35,6 +35,7 @@ import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.TupleDomain;
 import io.trino.sql.PlannerContext;
 import io.trino.sql.ir.Booleans;
+import io.trino.sql.ir.Call;
 import io.trino.sql.ir.Expression;
 import io.trino.sql.planner.ConnectorExpressionTranslator;
 import io.trino.sql.planner.ConnectorExpressionTranslator.ConnectorExpressionTranslation;
@@ -62,10 +63,10 @@ import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static io.trino.SystemSessionProperties.getCharVarcharCoercion;
 import static io.trino.SystemSessionProperties.isAllowPushdownIntoConnectors;
 import static io.trino.matching.Capture.newCapture;
+import static io.trino.metadata.GlobalFunctionCatalog.builtinFunctionName;
 import static io.trino.sql.DynamicFilters.isDynamicFilter;
 import static io.trino.sql.ir.IrUtils.combineConjuncts;
 import static io.trino.sql.ir.IrUtils.extractConjuncts;
-import static io.trino.sql.planner.DeterminismEvaluator.isDeterministic;
 import static io.trino.sql.planner.iterative.rule.Rules.deriveTableStatisticsForPushdown;
 import static io.trino.sql.planner.plan.Patterns.filter;
 import static io.trino.sql.planner.plan.Patterns.source;
@@ -318,7 +319,7 @@ public class PushPredicateIntoTableScan
                 // dynamic filters have no meaning for connectors, so don't pass them
                 dynamicFilters.add(conjunct);
             }
-            else if (isDeterministic(conjunct)) {
+            else if (isDeterministicForPushdown(conjunct)) {
                 deterministicPredicates.add(conjunct);
             }
             else {
@@ -331,6 +332,16 @@ public class PushPredicateIntoTableScan
                 combineConjuncts(dynamicFilters),
                 combineConjuncts(deterministicPredicates),
                 combineConjuncts(nonDeterministicPredicate));
+    }
+
+    private static boolean isDeterministicForPushdown(Expression expression)
+    {
+        // TRY is marked non-deterministic to constrain engine rewrites. A connector receives the complete
+        // lazy expression, so it can enforce TRY when its body and captured values are deterministic.
+        if (expression instanceof Call call && !call.function().deterministic() && !call.function().name().equals(builtinFunctionName("$try"))) {
+            return false;
+        }
+        return expression.children().stream().allMatch(PushPredicateIntoTableScan::isDeterministicForPushdown);
     }
 
     static Expression createResultingPredicate(

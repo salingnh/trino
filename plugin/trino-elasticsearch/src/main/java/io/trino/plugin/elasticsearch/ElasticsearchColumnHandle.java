@@ -105,7 +105,9 @@ public record ElasticsearchColumnHandle(
     @Override
     public boolean supportsPredicates()
     {
-        return supportsPredicates && sourceValueSemanticsExact();
+        return supportsPredicates && sourceValueSemanticsExact()
+                && (!(elasticsearchType instanceof IndexMetadata.PrimitiveType primitive)
+                || !primitive.name().equals("keyword") || primitive.supportsPatternQueries());
     }
 
     /**

@@ -106,9 +106,19 @@ public record IndexMetadata(ObjectType schema)
         }
     }
 
-    public record PrimitiveType(String name, Optional<String> keyword, boolean aggregatable, boolean sourceValueSemanticsExact, boolean indexed)
+    public record PrimitiveType(String name, Optional<String> keyword, boolean aggregatable, boolean sourceValueSemanticsExact, boolean indexed, boolean docValuePatternQueries)
             implements Type
     {
+        public PrimitiveType(String name, Optional<String> keyword, boolean aggregatable, boolean sourceValueSemanticsExact, boolean indexed)
+        {
+            this(name, keyword, aggregatable, sourceValueSemanticsExact, indexed, false);
+        }
+
+        public boolean supportsPatternQueries()
+        {
+            return indexed || docValuePatternQueries;
+        }
+
         public PrimitiveType(String name, Optional<String> keyword, boolean aggregatable, boolean sourceValueSemanticsExact)
         {
             this(name, keyword, aggregatable, sourceValueSemanticsExact, true);

@@ -1,0 +1,64 @@
+name: Elasticsearch expression pushdown
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/elasticsearch-expression-pushdown.yml'
+      - 'core/trino-main/src/main/java/io/trino/sql/planner/ConnectorExpressionTranslator.java'
+      - 'core/trino-main/src/test/java/io/trino/sql/planner/TestConnectorExpressionTranslator.java'
+      - 'core/trino-main/src/main/java/io/trino/sql/planner/iterative/rule/PushPredicateIntoTableScan.java'
+      - 'core/trino-main/src/test/java/io/trino/sql/planner/iterative/rule/TestPushPredicateIntoTableScan.java'
+      - 'core/trino-spi/src/main/java/io/trino/spi/expression/**'
+      - 'plugin/trino-elasticsearch/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elasticsearch-expressions-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  expressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - major: 8
+            excluded-major: 9
+          - major: 9
+            excluded-major: 8
+    env:
+      CONTINUOUS_INTEGRATION: true
+      MAVEN_OPTS: '-Xmx3G -XX:+ExitOnOutOfMemoryError'
+      MAVEN_ARGS: '--global-settings ${{ github.workspace }}/.mvn/settings-ci.xml'
+      TESTCONTAINERS_PULL_PAUSE_TIMEOUT: 600
+      EXCLUDED_MAJOR: ${{ matrix.excluded-major }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          cache: restore
+          cleanup-node: true
+      - name: Build connector and planner dependencies
+        run: ./mvnw -B -pl :trino-elasticsearch -am -DskipTests -Dmaven.source.skip=true -Dair.check.skip-all=true install
+      - name: Check Java formatting
+        run: ./mvnw -B -pl :trino-spi,:trino-main,:trino-elasticsearch airstyle:check
+      - name: Test planner translation
+        run: ./mvnw -B -pl :trino-main -Dair.check.skip-all=true -Dtest=TestConnectorExpressionTranslator,TestPushPredicateIntoTableScan test
+      - name: Test connector on supported Elasticsearch
+        run: >-
+          ./mvnw -B -pl :trino-elasticsearch -Dair.check.skip-all=true
+          "-Dtest=Test*,!TestElasticsearch7*,!TestElasticsearch${EXCLUDED_MAJOR}*"
+          -Djunit.jupiter.execution.parallel.config.strategy=fixed
+          -Djunit.jupiter.execution.parallel.config.fixed.parallelism=1 test

@@ -125,7 +125,7 @@ final class TestElasticsearchProjectionPushdownPlans
                             .put("elasticsearch.scroll-size", "1000")
                             .put("elasticsearch.scroll-timeout", "1m")
                             .put("elasticsearch.request-timeout", "2m")
-                            .put("elasticsearch.tls.enabled", "true")
+                            .put("elasticsearch.tls.enabled", Boolean.toString(elasticsearch.tlsEnabled()))
                             .put("elasticsearch.tls.truststore-path", new File(getResource("truststore.jks").toURI()).getPath())
                             .put("elasticsearch.tls.truststore-password", "123456")
                             .put("elasticsearch.tls.verify-hostnames", "false")

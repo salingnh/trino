@@ -571,7 +571,7 @@ public class ElasticsearchConfig
     }
 
     @Config("elasticsearch.scalar-script-pushdown.enabled")
-    @ConfigDescription("Enable Painless pushdown for typed scalar expressions with source-equivalent mappings")
+    @ConfigDescription("Enable Painless filters and non-throwing computed projections for typed scalar expressions with source-equivalent mappings")
     public ElasticsearchConfig setScalarScriptPushdownEnabled(boolean scalarScriptPushdownEnabled)
     {
         this.scalarScriptPushdownEnabled = scalarScriptPushdownEnabled;

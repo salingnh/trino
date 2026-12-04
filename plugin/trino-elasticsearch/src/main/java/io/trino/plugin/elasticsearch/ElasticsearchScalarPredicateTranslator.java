@@ -32,6 +32,7 @@ import io.trino.spi.type.ArrayType;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -60,7 +61,23 @@ final class ElasticsearchScalarPredicateTranslator
     {
         List<Variable> variables = ConnectorExpressions.extractVariables(source).stream().distinct().toList();
         if (variables.size() != 1) {
-            return Optional.empty();
+            if (!scriptEnabled || variables.isEmpty()) {
+                return Optional.empty();
+            }
+            Map<Variable, ElasticsearchColumnHandle> columns = new LinkedHashMap<>();
+            for (Variable variable : variables) {
+                if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column) || column.type() instanceof ArrayType) {
+                    return Optional.empty();
+                }
+                columns.put(variable, column);
+            }
+            var translated = ElasticsearchExpressionScriptTranslator.translateScalars(source, columns, policy);
+            if (source instanceof Call call && (call.getFunctionName().equals(AND_FUNCTION_NAME) || call.getFunctionName().equals(OR_FUNCTION_NAME))
+                    && translated.flatMap(ElasticsearchPredicateTranslation::enforcement).filter(EXACT::equals).isPresent()) {
+                // Independent non-throwing branches can retain their native index queries through the composer.
+                return Optional.empty();
+            }
+            return translated;
         }
         Variable variable = variables.getFirst();
         if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column)
@@ -74,7 +91,8 @@ final class ElasticsearchScalarPredicateTranslator
         if (!scriptEnabled) {
             return Optional.empty();
         }
-        Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy);
+        Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy)
+                .or(() -> ElasticsearchExpressionScriptTranslator.translateBinarySource(source, variable, column, policy));
         // Keep a fallible expression whole. An independent native condition must not hide an error.
         if (script.flatMap(ElasticsearchPredicateTranslation::enforcement).filter(PREFILTER::equals).isPresent()) {
             return script;
