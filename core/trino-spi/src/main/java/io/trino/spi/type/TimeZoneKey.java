@@ -81,7 +81,9 @@ public final class TimeZoneKey
             "Greenwich",
             "Universal",
             "Etc/Universal",
-            "Etc/UCT");
+            "Etc/UCT",
+            "Etc/Greenwich",
+            "Etc/Zulu");
 
     private static final List<String> UTC_OFFSET_PREFIXES = List.of(
             "Etc/GMT",
@@ -299,11 +301,12 @@ public final class TimeZoneKey
                     return "UTC";
                 }
 
+                boolean positive = zoneId.charAt(offset) == '+';
                 if (prefix.equals("Etc/GMT")) {
-                    hour = -hour;
+                    positive = !positive;
                 }
 
-                return formatZoneOffset(hour >= 0, abs(hour), minute);
+                return formatZoneOffset(positive, abs(hour), minute);
             }
         }
 

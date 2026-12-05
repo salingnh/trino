@@ -17,6 +17,7 @@ import io.airlift.slice.Slice;
 import io.airlift.units.DataSize;
 import io.trino.Session;
 import io.trino.geospatial.Rectangle;
+import io.trino.memory.context.LocalMemoryContext;
 import io.trino.operator.PagesRTreeIndex.GeometryWithPosition;
 import io.trino.operator.SpatialIndexBuilderOperator.SpatialPredicate;
 import io.trino.spi.block.Block;
@@ -24,6 +25,7 @@ import io.trino.spi.block.VariableWidthBlock;
 import io.trino.sql.gen.JoinFilterFunctionCompiler;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import jakarta.annotation.Nullable;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.index.strtree.AbstractNode;
@@ -39,20 +41,22 @@ import java.util.function.Supplier;
 
 import static com.google.common.base.Verify.verifyNotNull;
 import static io.airlift.slice.SizeOf.instanceSize;
+import static io.trino.geospatial.GeometryUtils.normalizeSignedZeros;
 import static io.trino.geospatial.serde.JtsGeometrySerde.deserialize;
 import static io.trino.operator.PagesSpatialIndex.EMPTY_INDEX;
 import static io.trino.operator.SyntheticAddress.decodePosition;
 import static io.trino.operator.SyntheticAddress.decodeSliceIndex;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
+import static java.util.Objects.requireNonNull;
 
 public class PagesSpatialIndexSupplier
         implements Supplier<PagesSpatialIndex>
 {
     private static final int INSTANCE_SIZE = instanceSize(PagesSpatialIndexSupplier.class);
     private static final int ENVELOPE_INSTANCE_SIZE = instanceSize(Envelope.class);
-    private static final int STRTREE_INSTANCE_SIZE = instanceSize(STRtree.class);
     private static final int ABSTRACT_NODE_INSTANCE_SIZE = instanceSize(AbstractNode.class);
+    private static final int ITEM_BOUNDABLE_INSTANCE_SIZE = instanceSize(ItemBoundable.class);
 
     private final Session session;
     private final LongArrayList addresses;
@@ -60,11 +64,13 @@ public class PagesSpatialIndexSupplier
     private final List<ObjectArrayList<Block>> channels;
     private final OptionalInt radiusChannel;
     private final OptionalDouble constantRadius;
-    private final SpatialPredicate spatialRelationshipTest;
+    private final SpatialPredicate spatialPredicate;
     private final Optional<JoinFilterFunctionCompiler.JoinFilterFunctionFactory> filterFunctionFactory;
-    private final STRtree rtree;
+    @Nullable
+    private final AbstractNode rtreeRoot;
     private final SpatialIndexSridState sridState;
     private final Map<Integer, Rectangle> partitions;
+    private final LocalMemoryContext pointLocatorMemoryContext;
     private final long memorySizeInBytes;
 
     public PagesSpatialIndexSupplier(
@@ -76,30 +82,38 @@ public class PagesSpatialIndexSupplier
             OptionalInt radiusChannel,
             OptionalDouble constantRadius,
             OptionalInt partitionChannel,
-            SpatialPredicate spatialRelationshipTest,
+            SpatialPredicate spatialPredicate,
             Optional<JoinFilterFunctionCompiler.JoinFilterFunctionFactory> filterFunctionFactory,
-            Map<Integer, Rectangle> partitions)
+            Map<Integer, Rectangle> partitions,
+            LocalMemoryContext pointLocatorMemoryContext)
     {
         this.session = session;
         this.addresses = addresses;
         this.outputChannels = outputChannels;
         this.channels = channels;
-        this.spatialRelationshipTest = spatialRelationshipTest;
+        this.spatialPredicate = spatialPredicate;
         this.filterFunctionFactory = filterFunctionFactory;
         this.partitions = partitions;
+        this.pointLocatorMemoryContext = requireNonNull(pointLocatorMemoryContext, "pointLocatorMemoryContext is null");
 
         RTreeBuildResult rtreeBuildResult = buildRTree(addresses, channels, geometryChannel, radiusChannel, constantRadius, partitionChannel);
-        this.rtree = rtreeBuildResult.rtree();
+        this.rtreeRoot = rtreeBuildResult.rtreeRoot();
         this.sridState = rtreeBuildResult.sridState();
         this.radiusChannel = radiusChannel;
         this.constantRadius = constantRadius;
         this.memorySizeInBytes = INSTANCE_SIZE +
-                (rtree.isEmpty() ? 0 : STRTREE_INSTANCE_SIZE + computeMemorySizeInBytes(rtree.getRoot()));
+                (rtreeRoot == null ? 0 : computeMemorySizeInBytes(rtreeRoot));
     }
 
-    private record RTreeBuildResult(STRtree rtree, SpatialIndexSridState sridState) {}
+    private record RTreeBuildResult(@Nullable AbstractNode rtreeRoot, SpatialIndexSridState sridState) {}
 
-    private static RTreeBuildResult buildRTree(LongArrayList addresses, List<ObjectArrayList<Block>> channels, int geometryChannel, OptionalInt radiusChannel, OptionalDouble constantRadius, OptionalInt partitionChannel)
+    private static RTreeBuildResult buildRTree(
+            LongArrayList addresses,
+            List<ObjectArrayList<Block>> channels,
+            int geometryChannel,
+            OptionalInt radiusChannel,
+            OptionalDouble constantRadius,
+            OptionalInt partitionChannel)
     {
         STRtree rtree = new STRtree();
         SpatialIndexSridState sridState = SpatialIndexSridState.EMPTY;
@@ -118,7 +132,7 @@ public class PagesSpatialIndexSupplier
             }
 
             Slice slice = block.getSlice(valueBlockPosition);
-            Geometry geometry = deserialize(slice);
+            Geometry geometry = normalizeSignedZeros(deserialize(slice));
             verifyNotNull(geometry);
             if (geometry.isEmpty()) {
                 continue;
@@ -144,16 +158,21 @@ public class PagesSpatialIndexSupplier
                 partition = INTEGER.getInt(partitionBlock, blockPosition);
             }
 
-            rtree.insert(getEnvelope(geometry, radius), new GeometryWithPosition(geometry, partition, position));
+            Envelope geometryEnvelope = geometry.getEnvelopeInternal();
+            rtree.insert(getSearchEnvelope(geometryEnvelope, radius), new GeometryWithPosition(geometry, geometryEnvelope, partition, position));
         }
 
         rtree.build();
-        return new RTreeBuildResult(rtree, sridState);
+        AbstractNode rtreeRoot = rtree.isEmpty() ? null : rtree.getRoot();
+        if (rtreeRoot != null) {
+            // Computes and caches the bounds of every node on the build thread, so concurrent probes only read them
+            rtreeRoot.getBounds();
+        }
+        return new RTreeBuildResult(rtreeRoot, sridState);
     }
 
-    private static Envelope getEnvelope(Geometry geometry, double radius)
+    private static Envelope getSearchEnvelope(Envelope envelope, double radius)
     {
-        Envelope envelope = geometry.getEnvelopeInternal();
         if (radius == 0.0) {
             return envelope;
         }
@@ -164,17 +183,27 @@ public class PagesSpatialIndexSupplier
                 envelope.getMaxY() + radius);
     }
 
-    private long computeMemorySizeInBytes(AbstractNode root)
+    private static long computeMemorySizeInBytes(AbstractNode root)
     {
+        long childrenSize = 0;
         if (root.getLevel() == 0) {
-            return ABSTRACT_NODE_INSTANCE_SIZE + ENVELOPE_INSTANCE_SIZE + root.getChildBoundables().stream().mapToLong(child -> computeMemorySizeInBytes((ItemBoundable) child)).sum();
+            for (Object child : root.getChildBoundables()) {
+                childrenSize += computeMemorySizeInBytes((ItemBoundable) child);
+            }
         }
-        return ABSTRACT_NODE_INSTANCE_SIZE + ENVELOPE_INSTANCE_SIZE + root.getChildBoundables().stream().mapToLong(child -> computeMemorySizeInBytes((AbstractNode) child)).sum();
+        else {
+            for (Object child : root.getChildBoundables()) {
+                childrenSize += computeMemorySizeInBytes((AbstractNode) child);
+            }
+        }
+        return ABSTRACT_NODE_INSTANCE_SIZE + ENVELOPE_INSTANCE_SIZE + childrenSize;
     }
 
-    private long computeMemorySizeInBytes(ItemBoundable item)
+    private static long computeMemorySizeInBytes(ItemBoundable item)
     {
-        return ENVELOPE_INSTANCE_SIZE + ((GeometryWithPosition) item.getItem()).getEstimatedMemorySizeInBytes();
+        GeometryWithPosition geometryWithPosition = (GeometryWithPosition) item.getItem();
+        long itemBoundsSize = item.getBounds() == geometryWithPosition.getEnvelope() ? 0 : ENVELOPE_INSTANCE_SIZE;
+        return ITEM_BOUNDABLE_INSTANCE_SIZE + itemBoundsSize + geometryWithPosition.getEstimatedMemorySizeInBytes();
     }
 
     // doesn't include memory used by channels and addresses which are shared with PagesIndex
@@ -186,9 +215,9 @@ public class PagesSpatialIndexSupplier
     @Override
     public PagesSpatialIndex get()
     {
-        if (rtree.isEmpty()) {
+        if (rtreeRoot == null) {
             return EMPTY_INDEX;
         }
-        return new PagesRTreeIndex(session, addresses, outputChannels, channels, rtree, sridState, radiusChannel, constantRadius, spatialRelationshipTest, filterFunctionFactory, partitions);
+        return new PagesRTreeIndex(session, addresses, outputChannels, channels, rtreeRoot, sridState, radiusChannel, constantRadius, spatialPredicate, filterFunctionFactory, partitions, pointLocatorMemoryContext);
     }
 }

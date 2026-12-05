@@ -91,6 +91,7 @@ import static io.trino.SystemSessionProperties.getRetryPolicy;
 import static io.trino.SystemSessionProperties.isFunctionPreimagesEnabled;
 import static io.trino.spi.connector.DynamicFilter.EMPTY;
 import static io.trino.spi.predicate.Domain.union;
+import static io.trino.sql.DynamicFilters.collapseConsecutiveValues;
 import static io.trino.sql.DynamicFilters.extractDynamicFilters;
 import static io.trino.sql.DynamicFilters.extractSourceSymbols;
 import static io.trino.sql.planner.DomainCoercer.applySaturatedCasts;
@@ -126,6 +127,10 @@ public class DynamicFilterService
                 .flatMap(plan -> getLazyDynamicFilters(plan).stream())
                 .collect(toImmutableSet());
 
+        Set<DynamicFilterId> dynamicFiltersConsumedByOtherStages = fragmentedPlan.getAllFragments().stream()
+                .flatMap(plan -> difference(getConsumedDynamicFilters(plan.getRoot()), getProducedDynamicFilters(plan.getRoot())).stream())
+                .collect(toImmutableSet());
+
         // register query only if it contains dynamic filters
         if (!dynamicFilters.isEmpty()) {
             registerQuery(
@@ -133,7 +138,8 @@ public class DynamicFilterService
                     session,
                     dynamicFilters,
                     lazyDynamicFilters,
-                    replicatedDynamicFilters);
+                    replicatedDynamicFilters,
+                    dynamicFiltersConsumedByOtherStages);
         }
     }
 
@@ -145,11 +151,23 @@ public class DynamicFilterService
             Set<DynamicFilterId> lazyDynamicFilters,
             Set<DynamicFilterId> replicatedDynamicFilters)
     {
+        registerQuery(queryId, session, dynamicFilters, lazyDynamicFilters, replicatedDynamicFilters, ImmutableSet.of());
+    }
+
+    private void registerQuery(
+            QueryId queryId,
+            Session session,
+            Set<DynamicFilterId> dynamicFilters,
+            Set<DynamicFilterId> lazyDynamicFilters,
+            Set<DynamicFilterId> replicatedDynamicFilters,
+            Set<DynamicFilterId> dynamicFiltersConsumedByOtherStages)
+    {
         dynamicFilterContexts.putIfAbsent(queryId, new DynamicFilterContext(
                 session,
                 dynamicFilters,
                 lazyDynamicFilters,
                 replicatedDynamicFilters,
+                dynamicFiltersConsumedByOtherStages,
                 maxSizePerFilter,
                 0));
     }
@@ -231,9 +249,10 @@ public class DynamicFilterService
             return false;
         }
 
-        // stage scheduling is not needed to collect dynamic filters for non-fixed source stage, because
-        // for such stage collecting task is created
-        return !plan.getPartitioning().equals(SOURCE_DISTRIBUTION) && !getLazyDynamicFilters(plan).isEmpty();
+        // A non-fixed source stage collects lazy dynamic filters with an extra task.
+        // A fixed stage needs scheduling for lazy dynamic filters that another stage consumes.
+        return !plan.getPartitioning().equals(SOURCE_DISTRIBUTION)
+                && !intersection(getLazyDynamicFilters(plan), context.getDynamicFiltersConsumedByOtherStages()).isEmpty();
     }
 
     /**
@@ -444,12 +463,18 @@ public class DynamicFilterService
                         Domain::intersect)));
     }
 
-    private static Set<DynamicFilterId> getLazyDynamicFilters(PlanFragment plan)
+    @VisibleForTesting
+    static Set<DynamicFilterId> getLazyDynamicFilters(PlanFragment plan)
     {
         // To prevent deadlock dynamic filter can be lazy only when:
         // 1. it's consumed by different stage from where it's produced
-        // 2. or it's produced by replicated join in source stage. In such case an extra
-        //    task is created that will collect dynamic filter and prevent deadlock.
+        // 2. or it's produced by replicated join in non-fixed source stage. Such stage creates
+        //    an extra task that collects the dynamic filter.
+        // 3. or it's produced in fixed stage. Such stage creates all its tasks first and
+        //    schedules build side splits before probe side splits.
+        if (!plan.getPartitioning().equals(SOURCE_DISTRIBUTION)) {
+            return getProducedDynamicFilters(plan.getRoot());
+        }
         Set<DynamicFilterId> interStageDynamicFilters = difference(getProducedDynamicFilters(plan.getRoot()), getConsumedDynamicFilters(plan.getRoot()));
         return ImmutableSet.copyOf(union(interStageDynamicFilters, getSourceStageInnerLazyDynamicFilters(plan)));
     }
@@ -458,9 +483,7 @@ public class DynamicFilterService
     static Set<DynamicFilterId> getSourceStageInnerLazyDynamicFilters(PlanFragment plan)
     {
         if (!plan.getPartitioning().equals(SOURCE_DISTRIBUTION)) {
-            // Only non-fixed source stages can have (replicated) lazy dynamic filters that are
-            // produced and consumed within stage. This is because for such stages an extra
-            // dynamic filtering collecting task can be added.
+            // Only non-fixed source stages create an extra dynamic filtering collecting task.
             return ImmutableSet.of();
         }
 
@@ -719,8 +742,7 @@ public class DynamicFilterService
                 collected = true;
                 result = domain;
             }
-            collectionDuration.set(Duration.succinctNanos(System.nanoTime() - start));
-            collectedDomainsFuture.set(result);
+            completeCollection(result);
         }
 
         private void collectPartitioned(TaskId taskId, Domain domain)
@@ -787,8 +809,7 @@ public class DynamicFilterService
                 }
             }
 
-            collectionDuration.set(Duration.succinctNanos(System.nanoTime() - start));
-            collectedDomainsFuture.set(result);
+            completeCollection(result);
         }
 
         private void unionSummaryDomainsIfNecessary(boolean force)
@@ -868,8 +889,13 @@ public class DynamicFilterService
                 verify(currentSize == 0, "currentSize is expected to be zero: %s", currentSize);
             }
 
+            completeCollection(result);
+        }
+
+        private void completeCollection(Domain result)
+        {
             collectionDuration.set(Duration.succinctNanos(System.nanoTime() - start));
-            collectedDomainsFuture.set(result);
+            collectedDomainsFuture.set(collapseConsecutiveValues(result));
         }
 
         public ListenableFuture<Domain> getCollectedDomainFuture()
@@ -888,6 +914,7 @@ public class DynamicFilterService
         private final Session session;
         private final Set<DynamicFilterId> dynamicFilters;
         private final Set<DynamicFilterId> replicatedDynamicFilters;
+        private final Set<DynamicFilterId> dynamicFiltersConsumedByOtherStages;
         private final DataSize dynamicFilterSizeLimit;
         private final Map<DynamicFilterId, SettableFuture<Void>> lazyDynamicFilters;
         private final Map<DynamicFilterId, DynamicFilterCollectionContext> dynamicFilterCollectionContexts;
@@ -902,6 +929,7 @@ public class DynamicFilterService
                 Set<DynamicFilterId> dynamicFilters,
                 Set<DynamicFilterId> lazyDynamicFilters,
                 Set<DynamicFilterId> replicatedDynamicFilters,
+                Set<DynamicFilterId> dynamicFiltersConsumedByOtherStages,
                 DataSize dynamicFilterSizeLimit,
                 int attemptId)
         {
@@ -911,6 +939,7 @@ public class DynamicFilterService
             this.lazyDynamicFilters = lazyDynamicFilters.stream()
                     .collect(toImmutableMap(identity(), _ -> SettableFuture.create()));
             this.replicatedDynamicFilters = requireNonNull(replicatedDynamicFilters, "replicatedDynamicFilters is null");
+            this.dynamicFiltersConsumedByOtherStages = requireNonNull(dynamicFiltersConsumedByOtherStages, "dynamicFiltersConsumedByOtherStages is null");
             this.dynamicFilterSizeLimit = requireNonNull(dynamicFilterSizeLimit, "dynamicFilterSizeLimit is null");
             ImmutableMap.Builder<DynamicFilterId, DynamicFilterCollectionContext> collectionContexts = ImmutableMap.builder();
             for (DynamicFilterId dynamicFilterId : dynamicFilters) {
@@ -932,6 +961,7 @@ public class DynamicFilterService
                     dynamicFilters,
                     lazyDynamicFilters.keySet(),
                     replicatedDynamicFilters,
+                    dynamicFiltersConsumedByOtherStages,
                     dynamicFilterSizeLimit,
                     attemptId);
         }
@@ -1013,6 +1043,11 @@ public class DynamicFilterService
         private Set<DynamicFilterId> getReplicatedDynamicFilters()
         {
             return replicatedDynamicFilters;
+        }
+
+        private Set<DynamicFilterId> getDynamicFiltersConsumedByOtherStages()
+        {
+            return dynamicFiltersConsumedByOtherStages;
         }
 
         private Optional<Duration> getDynamicFilterCollectionDuration(DynamicFilterId dynamicFilterId)

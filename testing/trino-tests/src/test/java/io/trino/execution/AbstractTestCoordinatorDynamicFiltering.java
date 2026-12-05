@@ -179,7 +179,7 @@ public abstract class AbstractTestCoordinatorDynamicFiltering
                         "WHERE l2.suppkey BETWEEN 1 AND 10",
                 Set.of(ORDERKEY_HANDLE, SUPP_KEY_HANDLE),
                 TupleDomain.withColumnDomains(ImmutableMap.of(
-                        SUPP_KEY_HANDLE, multipleValues(BIGINT, LongStream.rangeClosed(1L, 10L).boxed().collect(toImmutableList())))));
+                        SUPP_KEY_HANDLE, Domain.create(ValueSet.ofRanges(range(BIGINT, 1L, true, 10L, true)), false))));
     }
 
     @Test
@@ -242,6 +242,11 @@ public abstract class AbstractTestCoordinatorDynamicFiltering
                         SS_SOLD_SK_HANDLE, Domain.create(ValueSet.of(INTEGER, 2451189L), true))));
         assertQueryDynamicFilters(
                 "SELECT * FROM store_sales JOIN tpcds.tiny.store ON store_sales.ss_sold_date_sk IS NOT DISTINCT FROM store.s_closed_date_sk AND store.s_closed_date_sk < 0",
+                Set.of(SS_SOLD_SK_HANDLE),
+                TupleDomain.withColumnDomains(ImmutableMap.of(
+                        SS_SOLD_SK_HANDLE, Domain.none(INTEGER))));
+        assertQueryDynamicFilters(
+                "SELECT * FROM store_sales JOIN tpcds.tiny.store ON store_sales.ss_sold_date_sk IS NOT DISTINCT FROM store.s_closed_date_sk AND (store.s_closed_date_sk < 0 OR store.s_closed_date_sk IS NULL)",
                 Set.of(SS_SOLD_SK_HANDLE),
                 TupleDomain.withColumnDomains(ImmutableMap.of(
                         SS_SOLD_SK_HANDLE, Domain.onlyNull(INTEGER))));

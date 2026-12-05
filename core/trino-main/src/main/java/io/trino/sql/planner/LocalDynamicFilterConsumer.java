@@ -20,6 +20,7 @@ import io.airlift.units.DataSize;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.TupleDomain;
 import io.trino.spi.type.Type;
+import io.trino.sql.DynamicFilters;
 import io.trino.sql.planner.plan.DynamicFilterId;
 import io.trino.sql.planner.plan.JoinNode;
 import io.trino.sql.planner.plan.PlanNode;
@@ -39,6 +40,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Verify.verify;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
+import static com.google.common.collect.Maps.transformValues;
 import static io.trino.spi.predicate.TupleDomain.columnWiseUnion;
 import static java.util.Objects.requireNonNull;
 import static java.util.function.Function.identity;
@@ -232,12 +234,12 @@ public class LocalDynamicFilterConsumer
     private Map<DynamicFilterId, Domain> convertTupleDomain(TupleDomain<DynamicFilterId> result)
     {
         if (result.isNone()) {
-            // One of the join build symbols has no non-null values, therefore no filters can match predicate
+            // The build side has no rows that any filter can match
             return buildChannels.keySet().stream()
                     .collect(toImmutableMap(identity(), filterId -> Domain.none(filterBuildTypes.get(filterId))));
         }
 
-        Map<DynamicFilterId, Domain> domains = new HashMap<>(result.getDomains().get());
+        Map<DynamicFilterId, Domain> domains = new HashMap<>(transformValues(result.getDomains().get(), DynamicFilters::collapseConsecutiveValues));
         // Add `all` domain explicitly for dynamic filters to notify dynamic filter listeners
         buildChannels.keySet().forEach(filterId -> domains.putIfAbsent(filterId, Domain.all(filterBuildTypes.get(filterId))));
         return ImmutableMap.copyOf(domains);

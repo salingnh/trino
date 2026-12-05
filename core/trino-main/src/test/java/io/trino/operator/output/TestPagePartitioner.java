@@ -13,8 +13,8 @@
  */
 package io.trino.operator.output;
 
-import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.LinkedListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.util.concurrent.ListenableFuture;
 import io.airlift.slice.Slice;
@@ -27,9 +27,11 @@ import io.trino.execution.buffer.OutputBufferInfo;
 import io.trino.execution.buffer.OutputBufferStatus;
 import io.trino.execution.buffer.OutputBuffers;
 import io.trino.execution.buffer.PageDeserializer;
+import io.trino.execution.buffer.PageSerializer;
 import io.trino.execution.buffer.PagesSerdeFactory;
 import io.trino.execution.buffer.PipelinedOutputBuffers.OutputBufferId;
 import io.trino.memory.context.AggregatedMemoryContext;
+import io.trino.memory.context.MemoryReservationHandler;
 import io.trino.operator.BucketPartitionFunction;
 import io.trino.operator.DriverContext;
 import io.trino.operator.OperatorContext;
@@ -65,6 +67,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static io.airlift.concurrent.Threads.daemonThreadsNamed;
 import static io.airlift.units.DataSize.Unit.MEGABYTE;
 import static io.trino.SessionTestUtils.TEST_SESSION;
@@ -75,7 +78,10 @@ import static io.trino.block.BlockAssertions.createRandomBlockForType;
 import static io.trino.block.BlockAssertions.createRepeatedValuesBlock;
 import static io.trino.block.BlockAssertions.createStringsBlock;
 import static io.trino.execution.buffer.TestingPagesSerdes.createTestingPagesSerdeFactory;
+import static io.trino.memory.context.AggregatedMemoryContext.newRootAggregatedMemoryContext;
 import static io.trino.memory.context.AggregatedMemoryContext.newSimpleAggregatedMemoryContext;
+import static io.trino.operator.output.TestPagePartitioner.PagePartitionerBuilder.POSITIONS_APPENDER_FACTORY;
+import static io.trino.spi.block.PageBuilderStatus.DEFAULT_MAX_PAGE_SIZE_IN_BYTES;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
 import static io.trino.spi.type.CharType.createCharType;
@@ -91,6 +97,7 @@ import static io.trino.spi.type.VarcharType.createUnboundedVarcharType;
 import static io.trino.sql.planner.SystemPartitioningHandle.SystemPartitionFunction.ROUND_ROBIN;
 import static io.trino.testing.assertions.Assert.assertEqualsIgnoreOrder;
 import static io.trino.type.IpAddressType.IPADDRESS;
+import static java.lang.Math.max;
 import static java.lang.Math.toIntExact;
 import static java.util.Collections.nCopies;
 import static java.util.Collections.unmodifiableList;
@@ -223,15 +230,17 @@ public class TestPagePartitioner
         TestOutputBuffer outputBuffer = new TestOutputBuffer();
 
         PagePartitioner multiPartitionPartitioner = pagePartitioner(outputBuffer, BIGINT).build();
-        Page page1 = new Page(createLongSequenceBlock(0, POSITIONS_PER_PAGE));
-        Page page2 = new Page(createLongSequenceBlock(1, POSITIONS_PER_PAGE));
-        Page page3 = new Page(createLongSequenceBlock(2, POSITIONS_PER_PAGE));
+        Page page1 = new Page(createLongsBlock(1, 2));
+        Page page2 = new Page(createLongsBlock(4, 3));
+        Page page3 = new Page(createLongsBlock(5, 6));
         List<Object> expected = readLongs(Stream.of(page1, page2, page3), 0);
 
         processPages(multiPartitionPartitioner, partitioningMode, page1, page2, page3);
 
-        List<Object> partitioned = readLongs(outputBuffer.getEnqueuedDeserialized(), 0);
-        assertEqualsIgnoreOrder(partitioned, expected); // order is different due to 2 partitions joined
+        PageSerializer serializer = PAGES_SERDE_FACTORY.createSerializer(Optional.empty());
+        assertThat(outputBuffer.getEnqueued()).containsExactly(
+                serializer.serialize(new Page(createLongsBlock(2, 4, 6))),
+                serializer.serialize(new Page(createLongsBlock(1, 3, 5))));
         outputBuffer.clear();
 
         PagePartitioner singlePartitionPartitioner = pagePartitioner(outputBuffer, BIGINT)
@@ -714,6 +723,52 @@ public class TestPagePartitioner
     }
 
     @Test
+    public void testPageBuildersAllocatedOnlyForUsedPartitions()
+    {
+        AggregatedMemoryContext memoryContext = newSimpleAggregatedMemoryContext();
+        TestOutputBuffer outputBuffer = new TestOutputBuffer();
+        OperatorContext operatorContext = operatorContext();
+        long serializerBytes = PAGES_SERDE_FACTORY.createSerializer(Optional.empty()).getRetainedSizeInBytes();
+        PositionsAppenderPageBuilder expectedBuilder = PositionsAppenderPageBuilder.withMaxPageSize(DEFAULT_MAX_PAGE_SIZE_IN_BYTES, ImmutableList.of(BIGINT), POSITIONS_APPENDER_FACTORY);
+        try (PagePartitioner partitioner = pagePartitioner(outputBuffer, BIGINT).withMemoryContext(memoryContext).build()) {
+            assertThat(memoryContext.getBytes()).isEqualTo(serializerBytes);
+
+            // Both the row-wise and the columnar page go entirely to partition 1.
+            for (Page page : ImmutableList.of(new Page(createLongsBlock(1)), new Page(createLongsBlock(3, 5, 7, 9)))) {
+                partitioner.partitionPage(page, operatorContext);
+                expectedBuilder.appendToOutputPartition(page);
+                assertThat(memoryContext.getBytes()).isEqualTo(serializerBytes + expectedBuilder.getRetainedSizeInBytes());
+            }
+            partitioner.prepareForRelease(operatorContext);
+            assertThat(memoryContext.getBytes()).isEqualTo(serializerBytes + expectedBuilder.getRetainedSizeInBytes());
+        }
+        assertThat(memoryContext.getBytes()).isZero();
+        assertThat(outputBuffer.getEnqueued(0)).isEmpty();
+        assertThat(readLongs(outputBuffer.getEnqueuedDeserialized(1), 0)).containsExactly(1L, 3L, 5L, 7L, 9L);
+    }
+
+    @Test
+    public void testMergedRowsReservedOnce()
+    {
+        PeakMemoryReservationHandler reservationHandler = new PeakMemoryReservationHandler();
+        AggregatedMemoryContext memoryContext = newRootAggregatedMemoryContext(reservationHandler, 0);
+        TestOutputBuffer outputBuffer = new TestOutputBuffer();
+        OperatorContext operatorContext = operatorContext();
+        try (PagePartitioner target = pagePartitioner(outputBuffer, BIGINT).withMemoryContext(memoryContext).build();
+                PagePartitioner source = pagePartitioner(outputBuffer, BIGINT).withMemoryContext(memoryContext).build()) {
+            source.partitionPage(new Page(createLongsBlock(1, 3, 5)), operatorContext);
+            source.prepareForRelease(operatorContext);
+            target.prepareForRelease(operatorContext);
+            long reservedBeforeMerge = memoryContext.getBytes();
+            reservationHandler.resetPeak();
+
+            target.mergeFrom(source);
+            assertThat(reservationHandler.getPeakReservedBytes()).isEqualTo(reservedBeforeMerge);
+        }
+        assertThat(memoryContext.getBytes()).isZero();
+    }
+
+    @Test
     public void testMemoryReleased()
     {
         testMemoryReleased(PartitioningMode.ROW_WISE);
@@ -1009,10 +1064,42 @@ public class TestPagePartitioner
         }
     }
 
+    private static class PeakMemoryReservationHandler
+            implements MemoryReservationHandler
+    {
+        private long reservedBytes;
+        private long peakReservedBytes;
+
+        @Override
+        public ListenableFuture<Void> reserveMemory(String allocationTag, long delta)
+        {
+            reservedBytes += delta;
+            peakReservedBytes = max(peakReservedBytes, reservedBytes);
+            return immediateVoidFuture();
+        }
+
+        @Override
+        public boolean tryReserveMemory(String allocationTag, long delta)
+        {
+            reserveMemory(allocationTag, delta);
+            return true;
+        }
+
+        public void resetPeak()
+        {
+            peakReservedBytes = reservedBytes;
+        }
+
+        public long getPeakReservedBytes()
+        {
+            return peakReservedBytes;
+        }
+    }
+
     public static class TestOutputBuffer
             implements OutputBuffer
     {
-        private final Multimap<Integer, Slice> enqueued = ArrayListMultimap.create();
+        private final Multimap<Integer, Slice> enqueued = LinkedListMultimap.create();
         private RuntimeException throwOnEnqueue;
 
         @Override

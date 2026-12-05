@@ -43,6 +43,7 @@ import io.trino.sql.planner.iterative.rule.CreatePartialTopN;
 import io.trino.sql.planner.iterative.rule.DecorrelateInnerUnnestWithGlobalAggregation;
 import io.trino.sql.planner.iterative.rule.DecorrelateLeftUnnestWithGlobalAggregation;
 import io.trino.sql.planner.iterative.rule.DecorrelateUnnest;
+import io.trino.sql.planner.iterative.rule.DeduplicatePartialAggregations;
 import io.trino.sql.planner.iterative.rule.DesugarLambdaExpression;
 import io.trino.sql.planner.iterative.rule.DetermineJoinDistributionType;
 import io.trino.sql.planner.iterative.rule.DetermineSemiJoinDistributionType;
@@ -222,6 +223,7 @@ import io.trino.sql.planner.iterative.rule.ReplaceDecimalSumAndAvgWithSumAndCoun
 import io.trino.sql.planner.iterative.rule.ReplaceJoinOverConstantWithProject;
 import io.trino.sql.planner.iterative.rule.ReplaceRedundantJoinWithProject;
 import io.trino.sql.planner.iterative.rule.ReplaceRedundantJoinWithSource;
+import io.trino.sql.planner.iterative.rule.ReplaceStddevWithSqrtOfVariance;
 import io.trino.sql.planner.iterative.rule.ReplaceWindowWithRowNumber;
 import io.trino.sql.planner.iterative.rule.RewriteExcludeColumnsFunctionToProjection;
 import io.trino.sql.planner.iterative.rule.RewriteSpatialPartitioningAggregation;
@@ -385,7 +387,7 @@ public class PlanOptimizers
                 .addAll(new UnwrapFunctionInComparison(plannerContext).rules())
                 .addAll(new RemoveDuplicateConditions().rules())
                 .addAll(new CanonicalizeExpressions(plannerContext).rules())
-                .addAll(new RemoveRedundantDateTrunc(plannerContext).rules())
+                .addAll(new RemoveRedundantDateTrunc().rules())
                 .addAll(new ArraySortAfterArrayDistinct(plannerContext).rules())
                 .add(new RemoveTrivialFilters())
                 .build();
@@ -844,6 +846,7 @@ public class PlanOptimizers
                         .add(new PushFilterIntoValues(plannerContext))
                         .add(new ReplaceJoinOverConstantWithProject())
                         .add(new ReplaceDecimalSumAndAvgWithSumAndCount(plannerContext)) // must run after unreferenced columns are pruned
+                        .add(new ReplaceStddevWithSqrtOfVariance(metadata)) // must run after unreferenced columns are pruned and symbols are unaliased
                         .build()));
 
         builder.add(new IterativeOptimizer(
@@ -901,7 +904,7 @@ public class PlanOptimizers
                         // PushJoinIntoTableScan must run after ReorderJoins (and DetermineJoinDistributionType)
                         // otherwise too early pushdown could prevent optimal plan from being selected.
                         .add(new PushJoinIntoTableScan(plannerContext))
-                        // DetermineTableScanNodePartitioning is needed to needs to ensure all table handles have proper partitioning determined
+                        // DetermineTableScanNodePartitioning is needed to ensure all table handles have proper partitioning determined
                         // Must run before AddExchanges
                         .add(new DetermineTableScanNodePartitioning(metadata, nodePartitioningManager, taskCountEstimator))
                         .build()));
@@ -1027,8 +1030,10 @@ public class PlanOptimizers
                         .addAll(new PushPartialAggregationThroughExchange(plannerContext).rules())
                         .add(new PruneJoinColumns(),
                                 new PruneJoinChildrenColumns(),
-                                new RemoveRedundantIdentityProjections())
+                                new RemoveRedundantIdentityProjections(),
+                                new DeduplicatePartialAggregations())
                         .build()));
+        builder.add(new UnaliasSymbolReferences()); // Resolve symbol renames added by pushing partial aggregations
         builder.add(new IterativeOptimizer(
                 "AddPartialAggBelowGroupIdExchanges",
                 plannerContext,
