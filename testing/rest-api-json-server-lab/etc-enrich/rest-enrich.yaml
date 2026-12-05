@@ -1,0 +1,30 @@
+version: 1
+openapi: http://enrich-mock:3000/openapi.json
+http:
+  timeout: 60s
+  maxRetries: 2
+tables:
+  extract_source:
+    schema:
+      source: openapi
+      operationId: extractSources
+    read:
+      method: POST
+      path: /api/scrap-command/v1/Scrap/ExtractSource
+      mode: single_request
+      bodyTemplateDelimiters: ["{{", "}}"]
+      bodyTemplate: |
+        {
+          "parse_only": false,
+          "parse_display_name": false,
+          "sources": {{sources}}
+        }
+      bodyTemplateParameters:
+        sources:
+          column: url
+          mode: values
+          required: true
+      response:
+        format: json
+        shape: array
+        rows: /result

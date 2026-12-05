@@ -1,0 +1,110 @@
+# Catalog openapi: schema cột lấy từ tài liệu OpenAPI, KHÔNG khai báo columns.
+# operationId chọn operation trong tài liệu. Quy tắc phân trang vẫn khai báo rõ.
+version: 1
+# Có thể thay bằng /opt/rest-api/openapi.json để đọc file local.
+openapi: http://openapi-mock:3000/openapi.json
+http:
+  timeout: 60s
+  maxRetries: 2
+tables:
+  customers:
+    schema:
+      source: openapi             # Infer tên cột và kiểu SQL từ response schema.
+      operationId: listCustomers  # Khớp operationId của GET /customers.
+    read:
+      method: GET
+      path: /customers
+      mode: paged
+      queryParameters:
+        id: id                    # Filter vẫn được bind tường minh.
+      response:
+        format: json
+        shape: array
+        rows: /data               # Tìm schema và dữ liệu của từng dòng tại data[].
+      pagination:
+        type: page
+        pageParameter: page
+        firstPage: 1
+        sizeParameter: page_size
+        pageSize: 2               # Dataset nhỏ: cố ý tạo nhiều trang để thử.
+        end:
+          type: total_pages
+          pointer: /pages
+      limit:
+        mode: all
+  orders:
+    schema:
+      source: openapi
+      operationId: listOrders
+    read:
+      method: GET
+      path: /orders
+      mode: paged
+      queryParameters:
+        id: id
+        customer_id: customer_id
+      response:
+        format: json
+        shape: array
+        rows: /data
+      pagination:
+        type: page
+        pageParameter: page
+        firstPage: 1
+        sizeParameter: page_size
+        pageSize: 2
+        end:
+          type: total_pages
+          pointer: /pages
+      limit:
+        mode: all
+  service_info:
+    schema:
+      source: openapi
+      operationId: getServiceInfo
+    read:
+      method: GET
+      path: /info
+      mode: single_request
+      response:
+        format: json
+        shape: object             # Một object root -> một dòng SQL.
+        rows: ''
+
+  customers_template:
+    schema:
+      source: openapi
+      operationId: searchCustomers
+    read:
+      method: POST
+      path: /customers/search
+      mode: paged
+      bodyTemplateDelimiters: ["{{", "}}"]  # Mặc định; có thể đổi thành ["<<", ">>"].
+      bodyTemplate: |
+        {
+          "tenant": "example",
+          "filters": {
+            "groups": [{"ids": {{ids}}, "active": {{active}}}]
+          }
+        }
+      bodyTemplateParameters:
+        ids:
+          column: id
+          mode: values
+          default: []
+        active:
+          column: active
+          default: null
+      response:
+        format: json
+        shape: array
+        rows: /data
+      pagination:
+        type: page
+        pageParameter: page
+        firstPage: 1
+        sizeParameter: page_size
+        pageSize: 2
+        end:
+          type: total_pages
+          pointer: /pages

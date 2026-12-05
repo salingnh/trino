@@ -1,0 +1,92 @@
+# CẤU HÌNH: catalog rest, schema SQL default. Base URI ở catalog/rest.properties.
+# /data và /pages chỉ vị trí trong JSON response, không phải endpoint HTTP.
+version: 1                         # Phiên bản định dạng cấu hình connector.
+http:                              # Mặc định chung cho mọi bảng.
+  timeout: 60s                     # Deadline MỘT trang, gồm body + retry + backoff.
+  maxRetries: 2                    # Tối đa 3 attempt trong cùng deadline 60s.
+tables:                            # Tên bên dưới trở thành tên bảng SQL.
+  posts:                           # SELECT * FROM rest.default.posts
+    schema:
+      source: inline               # Tự khai báo cột, không infer từ OpenAPI.
+    columns:
+      id:
+        type: varchar              # ID API là chuỗi, ví dụ "2".
+        pointer: /id               # Field id TRONG TỪNG RECORD của data.
+      title:
+        type: varchar
+        pointer: /title            # Field title trong từng record.
+      views:
+        type: bigint               # Số nguyên SQL 64 bit.
+        pointer: /views
+    read:
+      method: GET                  # Phương thức HTTP chỉ đọc.
+      path: /posts                 # Endpoint: base URI + /posts.
+      mode: paged                  # Đọc các trang tuần tự, một split cho scan.
+      queryParameters:             # TRÁI: cột SQL. PHẢI: query parameter HTTP.
+        id: id                     # WHERE id = '2' -> ?id=2
+        views: views               # WHERE views = 200 -> ?views=200
+      response:
+        format: json               # JSON thông thường, được parse theo luồng.
+        shape: array               # Giá trị tại /data là MẢNG các record.
+        rows: /data                # Chọn mảng data từ ROOT response.
+      pagination:
+        type: page                 # Dùng số trang, không dùng cursor/offset.
+        pageParameter: _page       # Query parameter số trang: ?_page=1
+        firstPage: 1               # Trang đầu mang số 1.
+        sizeParameter: _per_page   # Query parameter số dòng/trang.
+        pageSize: 10000            # Yêu cầu 10.000 dòng/trang, không giới hạn toàn SQL.
+        end:
+          type: total_pages        # Dừng sau tổng số trang API công bố.
+          pointer: /pages          # Field pages từ ROOT response, ví dụ 1000.
+      limit:
+        mode: all                  # Chủ đích đọc hết các trang cần thiết.
+  comments:                        # SELECT * FROM rest.default.comments
+    schema:
+      source: inline
+    columns:
+      id:
+        type: varchar
+        pointer: /id
+      comment_text:
+        type: varchar
+        pointer: /text             # SQL comment_text lấy từ JSON text: đổi tên cột.
+      post_id:
+        type: varchar
+        pointer: /postId           # SQL post_id lấy từ JSON postId, đúng chữ hoa I.
+    read:
+      method: GET
+      path: /comments              # Endpoint HTTP, khác với pointer trong JSON.
+      mode: paged
+      queryParameters:
+        id: id                     # WHERE id = '4' -> ?id=4
+        post_id: postId            # WHERE post_id = '2' -> ?postId=2
+      response:
+        format: json
+        shape: array               # /data là mảng: mỗi phần tử -> một dòng SQL.
+        rows: /data
+      pagination:
+        type: page
+        pageParameter: _page
+        firstPage: 1
+        sizeParameter: _per_page
+        pageSize: 10000            # 10 triệu dòng -> 1.000 trang khi quét hết.
+        end:
+          type: total_pages
+          pointer: /pages          # Field pages ngoài data, không phải cột SQL.
+      limit:
+        mode: all
+  profile:                         # SELECT * FROM rest.default.profile
+    schema:
+      source: inline
+    columns:
+      name:
+        type: varchar
+        pointer: /name             # Field name trong object được chọn.
+    read:
+      method: GET
+      path: /profile
+      mode: single_request         # Một request; không khai báo pagination/limit.
+      response:
+        format: json
+        shape: object              # Object được chọn -> MỘT dòng SQL.
+        rows: ''                   # Pointer rỗng chọn ROOT: {"name":"typicode"}.

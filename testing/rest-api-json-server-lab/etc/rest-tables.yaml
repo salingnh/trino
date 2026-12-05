@@ -1,0 +1,50 @@
+version: 1
+http:
+  timeout: 60s
+  maxRetries: 2
+tables:
+  posts:
+    schema: {source: inline}
+    columns:
+      id: {type: varchar}
+      title: {type: varchar}
+      views: {type: bigint}
+    read:
+      method: GET
+      path: /posts
+      queryParameters:
+        views: views
+      response: {format: json, shape: array, rows: /data}
+      pagination:
+        type: page
+        pageParameter: _page
+        firstPage: 1
+        sizeParameter: _per_page
+        pageSize: 1
+        end: {type: total_pages, pointer: /pages}
+  comments:
+    schema: {source: inline}
+    columns:
+      id: {type: varchar}
+      comment_text: {type: varchar, pointer: /text}
+      post_id: {type: varchar, pointer: /postId}
+    read:
+      method: GET
+      path: /comments
+      response: {format: json, shape: array, rows: /data}
+      pagination:
+        type: page
+        pageParameter: _page
+        firstPage: 1
+        sizeParameter: _per_page
+        pageSize: 1
+        end: {type: total_pages, pointer: /pages}
+  profile:
+    schema: {source: inline}
+    columns:
+      name: {type: varchar}
+    read:
+      method: GET
+      path: /profile
+      mode: single_request
+      response: {format: json, shape: object, rows: ''}

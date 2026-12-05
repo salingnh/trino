@@ -1,0 +1,55 @@
+name: trino-rest-api-demo
+
+services:
+  json-server:
+    build:
+      context: ./mock
+    image: trino-rest-api-json-server:1.0.0-beta.15
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${MOCK_PORT:-13000}:3000"
+    volumes:
+      - ./mock/data:/data
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/posts?_page=1&_per_page=1').then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(d=>process.exit(Array.isArray(d.data)?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  trino:
+    build:
+      context: .
+      dockerfile: Dockerfile.trino
+    image: trino-rest-api-demo:485-SNAPSHOT
+    restart: unless-stopped
+    depends_on:
+      json-server: {condition: service_healthy}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${TRINO_PORT:-18096}:8080"
+    volumes:
+      - ./etc:/etc/trino:ro
+      - trino-data:/data/trino
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 12
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  trino-data:

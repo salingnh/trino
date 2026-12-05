@@ -1,0 +1,27 @@
+services:
+  openapi-mock:
+    build:
+      context: ./openapi-mock
+    image: trino-rest-api-openapi-mock:demo
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${OPENAPI_MOCK_PORT:-13001}:3000"
+    volumes:
+      - ./etc:/config:ro
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:3000/openapi.json',timeout=4)); assert d['openapi']=='3.0.3'"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  trino:
+    depends_on:
+      openapi-mock: {condition: service_healthy}
+    volumes:
+      - ./openapi-mock/openapi.json:/opt/rest-api/openapi.json:ro

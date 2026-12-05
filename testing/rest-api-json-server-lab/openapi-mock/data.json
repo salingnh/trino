@@ -1,0 +1,15 @@
+{
+  "customers": [
+    {"id": 1, "name": "An", "active": true, "birth_date": "1990-01-15", "address": {"city": "Ha Noi", "country": "VN"}, "tags": ["vip", "retail"]},
+    {"id": 2, "name": "Binh", "active": false, "birth_date": "1988-06-20", "address": {"city": "Da Nang", "country": "VN"}, "tags": ["retail"]},
+    {"id": 3, "name": "Chi", "active": true, "birth_date": "1995-11-03", "address": {"city": "Ho Chi Minh", "country": "VN"}, "tags": []}
+  ],
+  "orders": [
+    {"id": 101, "customer_id": 1, "total": 100.5, "status": "paid", "ordered_at": "2026-11-01T10:00:00Z"},
+    {"id": 102, "customer_id": 1, "total": 200.0, "status": "paid", "ordered_at": "2026-11-02T10:00:00Z"},
+    {"id": 103, "customer_id": 2, "total": 50.0, "status": "pending", "ordered_at": "2026-11-03T10:00:00Z"},
+    {"id": 104, "customer_id": 2, "total": 75.5, "status": "paid", "ordered_at": "2026-11-04T10:00:00Z"},
+    {"id": 105, "customer_id": 3, "total": 300.0, "status": "paid", "ordered_at": "2026-11-05T10:00:00Z"},
+    {"id": 106, "customer_id": 3, "total": 400.0, "status": "pending", "ordered_at": "2026-11-06T10:00:00Z"}
+  ]
+}

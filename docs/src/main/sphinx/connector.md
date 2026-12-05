@@ -38,6 +38,10 @@ PostgreSQL      <connector/postgresql>
 Prometheus      <connector/prometheus>
 Redis           <connector/redis>
 Redshift        <connector/redshift>
+REST API        <connector/rest-api>
+REST API read contract (Vietnamese) <connector/rest-api-contract>
+REST API memory and operations (Vietnamese) <connector/rest-api-memory>
+REST API YAML v1 specification (Vietnamese) <connector/rest-api-spec>
 SingleStore     <connector/singlestore>
 Snowflake       <connector/snowflake>
 SQL Server      <connector/sqlserver>

@@ -1,0 +1,20 @@
+services:
+  json-server:
+    build:
+      context: ./large-mock
+    image: trino-rest-api-large-mock:sqlite
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./large-data:/data:ro
+    mem_limit: 256m
+    memswap_limit: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:3000/metadata', timeout=4)); assert d['rows']=={'posts':10000000,'comments':10000000}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+  trino:
+    volumes:
+      - ./etc/rest-tables-large.yaml:/etc/trino/rest-tables.yaml:ro

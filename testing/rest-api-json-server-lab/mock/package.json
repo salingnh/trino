@@ -1,0 +1,9 @@
+{
+  "name": "trino-rest-api-mock",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "json-server": "1.0.0-beta.15"
+  }
+}

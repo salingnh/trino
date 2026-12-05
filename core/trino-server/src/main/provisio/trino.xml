@@ -272,6 +272,12 @@
         </artifact>
     </artifactSet>
 
+    <artifactSet to="plugin/rest-api">
+        <artifact id="${project.groupId}:trino-rest-api:zip:${project.version}">
+            <unpack />
+        </artifact>
+    </artifactSet>
+
     <artifactSet to="plugin/singlestore">
         <artifact id="${project.groupId}:trino-singlestore:zip:${project.version}">
             <unpack />
