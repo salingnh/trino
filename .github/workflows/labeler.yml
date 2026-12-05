@@ -1,16 +1,15 @@
 name: "Pull Request Labeler"
 
 on:
-  pull_request:
+  pull_request_target:
 
 permissions:
   contents: read
   pull-requests: write
 
+# NOTE: Do not check out/execute code from the PR since a read-write token is present due to pull_request_target
 jobs:
   triage:
-    # Fork PR tokens cannot write labels. Keep manual labels for those PRs.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@v7.0.0

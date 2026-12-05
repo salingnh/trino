@@ -19,11 +19,10 @@ function sortedUnique(values) {
 }
 
 async function resolveCheckTarget(check, eventName, event) {
-    if (eventName === 'pull_request' || eventName === 'pull_request_target') {
+    if (eventName === 'pull_request_target') {
         return {
             pullRequests: [event.pull_request],
-            updatePullRequests: eventName === 'pull_request_target' ||
-                event.pull_request.head.repo?.full_name === event.pull_request.base.repo.full_name,
+            updatePullRequests: true,
         };
     }
 
