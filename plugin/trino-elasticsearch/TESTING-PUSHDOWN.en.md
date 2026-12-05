@@ -2,7 +2,7 @@
 
 [Read the Vietnamese version](TESTING-PUSHDOWN.vi.md)
 
-**Updated on 2026-12-04.**
+**Updated on 2026-12-05.**
 
 The active acceptance matrix is Elasticsearch 8.11.3 and 9.5.6. Elasticsearch 7 suites
 are excluded from this gate. Existing historical ES7 reports are not current gates.
@@ -32,6 +32,21 @@ The connector regression command excludes ES7 explicitly:
 ```bash
 ./mvnw -pl :trino-elasticsearch '-Dtest=Test*,!TestElasticsearch7*' test
 ```
+
+## Planner and projection CI regression coverage 2026-12-05
+
+The ES8/ES9 workflow now runs `TestConnectorExpressionTranslator`,
+`TestPartialTranslator`, `TestPushPredicateIntoTableScan`, and
+`TestPushProjectionIntoTableScan`. All **61 planner tests passed locally**.
+The tests cover complete LET translation, preservation of local bindings, and
+partial extraction when a complete expression cannot be translated.
+
+The Elasticsearch projection-plan regression checks scalar-script pushdown both
+enabled and disabled. With scripts enabled, it requires the arithmetic script
+to remain a prefilter and the SQL filter to remain in Trino. With scripts
+disabled, only the native equality predicate is pushed down. The complete
+projection-plan test passed against ES8.11.3 and ES9.5.6 through the external
+test-cluster URL override, including both scalar-script settings on each backend.
 
 ## ES7 prefix compatibility correction 2026-12-04
 

@@ -2,7 +2,7 @@
 
 [Đọc bản tiếng Anh](TESTING-PUSHDOWN.en.md)
 
-**Cập nhật ngày 04/12/2026.**
+**Cập nhật ngày 05/12/2026.**
 
 Phạm vi chấp nhận hiện tại gồm Elasticsearch 8.11.3 và 9.5.6. Các kết quả ES7
 trước đây được lưu để đối chiếu lịch sử. Đợt kiểm thử hiện tại chỉ chạy ES8/ES9.
@@ -31,6 +31,21 @@ Lệnh hồi quy connector dùng phạm vi ES8/ES9.
 ```bash
 ./mvnw -pl :trino-elasticsearch '-Dtest=Test*,!TestElasticsearch7*' test
 ```
+
+## Bổ sung kiểm thử hồi quy planner và projection ngày 05/12/2026
+
+Workflow ES8/ES9 hiện chạy cả `TestConnectorExpressionTranslator`,
+`TestPartialTranslator`, `TestPushPredicateIntoTableScan` và
+`TestPushProjectionIntoTableScan`. **61 kiểm thử planner đã đạt trên máy cục bộ**.
+Các ca kiểm tra bao gồm dịch trọn LET, giữ đúng phạm vi biến cục bộ và chỉ trích
+xuất phần có thể dịch khi toàn bộ biểu thức chưa được hỗ trợ.
+
+Kiểm thử kế hoạch projection Elasticsearch đối chiếu cả khi bật và tắt
+scalar-script. Khi bật, script số học phải chỉ lọc sơ bộ và Trino vẫn giữ điều
+kiện SQL để kiểm tra lại. Khi tắt, connector chỉ đẩy điều kiện so sánh bằng thành
+truy vấn native. Toàn bộ test kế hoạch projection đã đạt trên ES8.11.3 và ES9.5.6
+qua tùy chọn URL của cluster thử nghiệm ngoài, với cả hai thiết lập scalar-script
+trên mỗi backend.
 
 ## Sửa tương thích prefix ES7 ngày 04/12/2026
 

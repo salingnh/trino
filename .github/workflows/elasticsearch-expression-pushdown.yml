@@ -6,8 +6,12 @@ on:
       - '.github/workflows/elasticsearch-expression-pushdown.yml'
       - 'core/trino-main/src/main/java/io/trino/sql/planner/ConnectorExpressionTranslator.java'
       - 'core/trino-main/src/test/java/io/trino/sql/planner/TestConnectorExpressionTranslator.java'
+      - 'core/trino-main/src/main/java/io/trino/sql/planner/PartialTranslator.java'
+      - 'core/trino-main/src/test/java/io/trino/sql/planner/TestPartialTranslator.java'
       - 'core/trino-main/src/main/java/io/trino/sql/planner/iterative/rule/PushPredicateIntoTableScan.java'
       - 'core/trino-main/src/test/java/io/trino/sql/planner/iterative/rule/TestPushPredicateIntoTableScan.java'
+      - 'core/trino-main/src/main/java/io/trino/sql/planner/iterative/rule/PushProjectionIntoTableScan.java'
+      - 'core/trino-main/src/test/java/io/trino/sql/planner/iterative/rule/TestPushProjectionIntoTableScan.java'
       - 'core/trino-spi/src/main/java/io/trino/spi/expression/**'
       - 'plugin/trino-elasticsearch/**'
   workflow_dispatch:
@@ -55,7 +59,7 @@ jobs:
       - name: Check Java formatting
         run: ./mvnw -B -pl :trino-spi,:trino-main,:trino-elasticsearch airstyle:check
       - name: Test planner translation
-        run: ./mvnw -B -pl :trino-main -Dair.check.skip-all=true -Dtest=TestConnectorExpressionTranslator,TestPushPredicateIntoTableScan test
+        run: ./mvnw -B -pl :trino-main -Dair.check.skip-all=true -Dtest=TestConnectorExpressionTranslator,TestPartialTranslator,TestPushPredicateIntoTableScan,TestPushProjectionIntoTableScan test
       - name: Test connector on supported Elasticsearch
         run: >-
           ./mvnw -B -pl :trino-elasticsearch -Dair.check.skip-all=true

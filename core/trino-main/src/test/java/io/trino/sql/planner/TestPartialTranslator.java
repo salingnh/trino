@@ -61,6 +61,7 @@ public class TestPartialTranslator
     private static final FunctionType BIGINT_TO_BIGINT = new FunctionType(ImmutableList.of(BIGINT), BIGINT);
     private static final ResolvedFunction ADD_BIGINT = FUNCTIONS.resolveOperator(OperatorType.ADD, ImmutableList.of(BIGINT, BIGINT));
     private static final ResolvedFunction TRANSFORM_BIGINT = FUNCTIONS.resolveFunction(ARRAY_TRANSFORM_NAME, fromTypes(BIGINT_ARRAY, BIGINT_TO_BIGINT));
+    private static final ResolvedFunction RANDOM_BIGINT = FUNCTIONS.resolveFunction("random", fromTypes(BIGINT));
 
     private static final Session TEST_SESSION = testSessionBuilder()
             .setTransactionId(TransactionId.create())
@@ -132,7 +133,7 @@ public class TestPartialTranslator
     {
         Symbol local = new Symbol(BIGINT, "let");
         Expression value = new FieldReference(new Reference(RowType.anonymousRow(BIGINT), "row"), 0);
-        Expression let = new Let(local, value, local.toSymbolReference());
+        Expression let = new Let(local, value, new Call(RANDOM_BIGINT, ImmutableList.of(local.toSymbolReference())));
 
         assertThat(extractPartialTranslations(let, TEST_SESSION))
                 .containsExactly(Map.entry(NodeRef.of(value), translate(TEST_SESSION, value).orElseThrow()));
@@ -144,7 +145,7 @@ public class TestPartialTranslator
         Symbol local = new Symbol(BIGINT, "let");
         Expression value = new FieldReference(new Reference(RowType.anonymousRow(BIGINT), "row"), 0);
         Expression independent = new Call(ADD_BIGINT, ImmutableList.of(new Reference(BIGINT, "other"), new Constant(BIGINT, 1L)));
-        Expression let = new Let(local, value, new Call(ADD_BIGINT, ImmutableList.of(local.toSymbolReference(), independent)));
+        Expression let = new Let(local, value, new Call(RANDOM_BIGINT, ImmutableList.of(new Call(ADD_BIGINT, ImmutableList.of(local.toSymbolReference(), independent)))));
 
         assertThat(extractPartialTranslations(let, TEST_SESSION))
                 .containsOnly(
@@ -160,12 +161,12 @@ public class TestPartialTranslator
         Expression value = new FieldReference(new Reference(RowType.anonymousRow(BIGINT), "row"), 0);
 
         // A nested binding in the body can depend on the enclosing binding.
-        Expression nestedBody = new Let(outer, value, new Let(inner, outer.toSymbolReference(), inner.toSymbolReference()));
+        Expression nestedBody = new Let(outer, value, new Let(inner, outer.toSymbolReference(), new Call(RANDOM_BIGINT, ImmutableList.of(inner.toSymbolReference()))));
         assertThat(extractPartialTranslations(nestedBody, TEST_SESSION))
                 .containsExactly(Map.entry(NodeRef.of(value), translate(TEST_SESSION, value).orElseThrow()));
 
         // A nested binding in the value still allows extracting its own value.
-        Expression nestedValue = new Let(outer, new Let(inner, value, inner.toSymbolReference()), outer.toSymbolReference());
+        Expression nestedValue = new Let(outer, new Let(inner, value, new Call(RANDOM_BIGINT, ImmutableList.of(inner.toSymbolReference()))), outer.toSymbolReference());
         assertThat(extractPartialTranslations(nestedValue, TEST_SESSION))
                 .containsExactly(Map.entry(NodeRef.of(value), translate(TEST_SESSION, value).orElseThrow()));
     }
@@ -174,6 +175,14 @@ public class TestPartialTranslator
     public void testTranslatesLetAsSingleExpression()
     {
         Expression value = new FieldReference(new Reference(RowType.anonymousRow(BIGINT), "row"), 0);
+        Symbol local = new Symbol(BIGINT, "local");
+        Expression independent = new Call(ADD_BIGINT, ImmutableList.of(new Reference(BIGINT, "other"), new Constant(BIGINT, 1L)));
+        assertFullTranslation(new Let(local, value, local.toSymbolReference()));
+        assertFullTranslation(new Let(local, value, new Call(ADD_BIGINT, ImmutableList.of(local.toSymbolReference(), independent))));
+        Symbol inner = new Symbol(BIGINT, "inner");
+        assertFullTranslation(new Let(local, value, new Let(inner, local.toSymbolReference(), inner.toSymbolReference())));
+        assertFullTranslation(new Let(local, new Let(inner, value, inner.toSymbolReference()), local.toSymbolReference()));
+
         Expression between = between(PLANNER_CONTEXT.getMetadata(), getCharVarcharCoercion(TEST_SESSION), new SymbolAllocator(ImmutableList.of()), value, new Constant(BIGINT, 1L), new Constant(BIGINT, 10L));
         assertThat(between).isInstanceOf(Let.class);
         assertFullTranslation(between);
