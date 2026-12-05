@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static java.util.Objects.requireNonNull;
@@ -93,6 +94,15 @@ final class ElasticsearchRemotePredicateQueryBuilder
                     "exists",
                     JSON.objectNode().put("field", exists.field()));
         };
+    }
+
+    static ObjectNode runtimeField(String type, String source, Map<String, ElasticsearchRemotePredicate.Value> values)
+    {
+        ObjectNode parameters = JSON.objectNode();
+        values.forEach((name, value) -> parameters.set(name, toJsonValue(value)));
+        ObjectNode script = JSON.objectNode().put("lang", "painless").put("source", source);
+        script.set("params", parameters);
+        return JSON.objectNode().put("type", type).set("script", script);
     }
 
     static ObjectNode runtimeMappings(Optional<ElasticsearchRemotePredicate> predicate)

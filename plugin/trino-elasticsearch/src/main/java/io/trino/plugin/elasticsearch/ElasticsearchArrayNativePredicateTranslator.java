@@ -189,13 +189,10 @@ final class ElasticsearchArrayNativePredicateTranslator
         if (call.getFunctionName().equals(new FunctionName("regexp_like"))
                 && call.getArguments().size() == 2 && call.getArguments().getFirst().equals(element)
                 && call.getArguments().get(1) instanceof Constant constant
-                && constant.getValue() instanceof Slice pattern
-                // SQL regex '$' may also match before a final line terminator. A Lucene full-term query cannot
-                // simply drop that anchor and claim equivalence for strings containing line terminators.
-                && !pattern.toStringUtf8().contains("$")) {
-            // The shared regex converter distinguishes exact translations from deliberately weakened candidates.
-            return CasePreservingElasticsearchMetadata.translateRegexpLike(pattern.toStringUtf8())
-                    .filter(value -> value.quality() == CasePreservingElasticsearchMetadata.TranslationQuality.EXACT)
+                && constant.getValue() instanceof Slice pattern) {
+            // The parser classifies actual end anchors as SUPERSET while escaped dollars remain exact literals.
+            return ElasticsearchRegexpTranslator.translateRegexpLike(pattern.toStringUtf8())
+                    .filter(value -> value.quality() == ElasticsearchRegexpTranslator.Quality.EXACT)
                     .map(value -> new ElasticsearchRemotePredicate.Regexp(column.predicateName(), value.pattern()));
         }
         return Optional.empty();

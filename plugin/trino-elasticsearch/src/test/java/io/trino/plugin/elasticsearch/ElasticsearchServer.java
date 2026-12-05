@@ -30,6 +30,7 @@ import javax.net.ssl.SSLContext;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,6 +57,7 @@ public class ElasticsearchServer
     public static final String ELASTICSEARCH_8_IMAGE = "elasticsearch:8.11.3";
     public static final String ELASTICSEARCH_9_IMAGE = "docker.elastic.co/elasticsearch/elasticsearch:9.5.6";
 
+    private final URI externalAddress;
     private final Path configurationPath;
     private final ElasticsearchContainer container;
 
@@ -68,6 +70,17 @@ public class ElasticsearchServer
     public ElasticsearchServer(Network network, String image)
             throws IOException
     {
+        String major = image.substring(image.lastIndexOf(':') + 1).split("\\.")[0];
+        String external = System.getProperty("testing.elasticsearch" + major + ".url");
+        externalAddress = external == null ? null : URI.create(external);
+        if (externalAddress != null) {
+            if ((!externalAddress.getScheme().equals("http") && !externalAddress.getScheme().equals("https")) || externalAddress.getHost() == null || externalAddress.getPort() < 0) {
+                throw new IllegalArgumentException("Test Elasticsearch URL must have an HTTP(S) scheme, host, and port");
+            }
+            configurationPath = null;
+            container = null;
+            return;
+        }
         DockerImageName dockerImageName = DockerImageName.parse(image).asCompatibleSubstituteFor("docker.elastic.co/elasticsearch/elasticsearch");
         container = new ElasticsearchContainer(dockerImageName);
         container.withNetwork(network);
@@ -100,21 +113,34 @@ public class ElasticsearchServer
     public void close()
             throws IOException
     {
-        container.close();
-        deleteRecursively(configurationPath, ALLOW_INSECURE);
+        if (container != null) {
+            container.close();
+            deleteRecursively(configurationPath, ALLOW_INSECURE);
+        }
     }
 
     public HostAndPort getAddress()
     {
+        if (externalAddress != null) {
+            return HostAndPort.fromParts(externalAddress.getHost(), externalAddress.getPort());
+        }
         return HostAndPort.fromString(container.getHttpHostAddress());
     }
 
     public RestClient getClient()
     {
         HostAndPort address = getAddress();
+        if (!tlsEnabled()) {
+            return RestClient.builder(new HttpHost(address.getHost(), address.getPort(), "http")).build();
+        }
         return RestClient.builder(new HttpHost(address.getHost(), address.getPort(), "https"))
                 .setHttpClientConfigCallback(ElasticsearchServer::enableSecureCommunication)
                 .build();
+    }
+
+    public boolean tlsEnabled()
+    {
+        return externalAddress == null || externalAddress.getScheme().equals("https");
     }
 
     private static HttpAsyncClientBuilder enableSecureCommunication(HttpAsyncClientBuilder clientBuilder)

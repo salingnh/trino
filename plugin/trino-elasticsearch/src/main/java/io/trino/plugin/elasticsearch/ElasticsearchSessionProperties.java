@@ -59,7 +59,7 @@ public final class ElasticsearchSessionProperties
                         false))
                 .add(booleanProperty(
                         SCALAR_SCRIPT_PUSHDOWN_ENABLED,
-                        "Enable Painless pushdown for typed scalar expressions with source-equivalent mappings",
+                        "Enable Painless filters and non-throwing computed projections for typed scalar expressions with source-equivalent mappings",
                         config.isScalarScriptPushdownEnabled(),
                         false))
                 .add(enumProperty(

@@ -36,6 +36,21 @@ class TestElasticsearchSchemaInference
     private static final JsonMapper JSON = new JsonMapperProvider().get();
 
     @Test
+    void testPatternCapabilityAcrossIndices()
+    {
+        var indexed = new IndexMetadata.PrimitiveType("keyword");
+        for (boolean supported : List.of(false, true)) {
+            var docValues = new IndexMetadata.PrimitiveType("keyword", Optional.empty(), true, true, false, supported);
+            var schemas = List.of(indexed, docValues).stream()
+                    .map(type -> new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(false, false, "word", type))))
+                    .toList();
+            var merged = (IndexMetadata.PrimitiveType) ElasticsearchSchemaInference.merge(schemas).fields().getFirst().type();
+            assertThat(merged.indexed()).isFalse();
+            assertThat(merged.supportsPatternQueries()).isEqualTo(supported);
+        }
+    }
+
+    @Test
     void testIndexEligibility()
             throws Exception
     {

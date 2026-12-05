@@ -78,6 +78,9 @@ record ElasticsearchPredicateTranslation<R>(
         BOOLEAN_NOT_UNPROVEN,
         UNSUPPORTED_DOMAIN,
         UNSUPPORTED_EXPRESSION,
+        UNSUPPORTED_FUNCTION_SIGNATURE,
+        UNSUPPORTED_JSON_CONTEXT,
+        SCRIPT_RESOURCE_LIMIT,
     }
 
     enum Normalization

@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.hash.Hashing;
 import com.google.inject.Inject;
 import io.airlift.log.Logger;
 import io.airlift.slice.Slice;
@@ -38,6 +39,7 @@ import io.trino.plugin.elasticsearch.decoders.ArrayDecoder;
 import io.trino.plugin.elasticsearch.decoders.BigintDecoder;
 import io.trino.plugin.elasticsearch.decoders.BooleanDecoder;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
+import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.InferredValueDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
 import io.trino.plugin.elasticsearch.decoders.IpAddressDecoder;
@@ -109,12 +111,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -156,6 +160,7 @@ import static io.trino.spi.type.TinyintType.TINYINT;
 import static io.trino.spi.type.VarbinaryType.VARBINARY;
 import static io.trino.spi.type.VarcharType.VARCHAR;
 import static java.lang.String.format;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.emptyIterator;
 import static java.util.Locale.ENGLISH;
 import static java.util.Objects.requireNonNull;
@@ -1392,6 +1397,14 @@ public class ElasticsearchMetadata
             List<ConnectorExpression> projections,
             Map<String, ColumnHandle> assignments)
     {
+        if (projections.stream().anyMatch(expression -> expression instanceof Call && !isSupportedIntegerWidening(expression))
+                && ElasticsearchSessionProperties.isScalarScriptPushdownEnabled(session) && !isPassthroughQuery((ElasticsearchTableHandle) handle) && ((ElasticsearchTableHandle) handle).aggregation().isEmpty()) {
+            Optional<ProjectionApplicationResult<ConnectorTableHandle>> expressions = applyExpressionProjection((ElasticsearchTableHandle) handle, projections, assignments);
+            if (expressions.isPresent()) {
+                return expressions;
+            }
+        }
+
         // Create projected column representations for supported sub expressions. Simple column references and chain of
         // dereferences on a variable are supported right now.
         Set<ConnectorExpression> projectedExpressions = projections.stream()
@@ -1478,6 +1491,80 @@ public class ElasticsearchMetadata
                 newProjections,
                 outputAssignments,
                 false));
+    }
+
+    private static Optional<ProjectionApplicationResult<ConnectorTableHandle>> applyExpressionProjection(
+            ElasticsearchTableHandle table,
+            List<ConnectorExpression> projections,
+            Map<String, ColumnHandle> assignments)
+    {
+        Map<String, ColumnHandle> outputColumns = new LinkedHashMap<>(assignments);
+        List<ConnectorExpression> output = new ArrayList<>();
+        boolean changed = false;
+        for (ConnectorExpression expression : projections) {
+            Map<Variable, ElasticsearchColumnHandle> inputs = new LinkedHashMap<>();
+            boolean valid = expression instanceof Call && !isSupportedIntegerWidening(expression);
+            for (Variable variable : ConnectorExpressions.extractVariables(expression)) {
+                if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column) || column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor) {
+                    valid = false;
+                    break;
+                }
+                inputs.put(variable, column);
+            }
+            Optional<ElasticsearchExpressionScriptTranslator.Projection> compiled = valid
+                    ? ElasticsearchExpressionScriptTranslator.translateProjection(expression, inputs, ElasticsearchPredicateCompositionPolicy.DEFAULT)
+                    : Optional.empty();
+            if (compiled.isEmpty()) {
+                output.add(expression);
+                continue;
+            }
+            var projection = compiled.orElseThrow();
+            String name = "__trino_expr_" + Hashing.sha256().hashString(projection.source() + projection.type() + new TreeMap<>(projection.parameters()), UTF_8);
+            Type type = projection.type();
+            DecoderDescriptor decoder;
+            if (type.equals(TINYINT)) {
+                decoder = new TinyintDecoder.Descriptor(name);
+            }
+            else if (type.equals(SMALLINT)) {
+                decoder = new SmallintDecoder.Descriptor(name);
+            }
+            else if (type.equals(INTEGER)) {
+                decoder = new IntegerDecoder.Descriptor(name);
+            }
+            else if (type.equals(BIGINT)) {
+                decoder = new BigintDecoder.Descriptor(name);
+            }
+            else if (type.equals(REAL)) {
+                decoder = new RealDecoder.Descriptor(name);
+            }
+            else if (type.equals(DOUBLE)) {
+                decoder = new DoubleDecoder.Descriptor(name);
+            }
+            else if (type.equals(BOOLEAN)) {
+                decoder = new BooleanDecoder.Descriptor(name);
+            }
+            else {
+                decoder = new VarcharDecoder.Descriptor(name);
+            }
+            var descriptor = new ExpressionDecoder.Descriptor(name, projection.runtimeType(), projection.source(), projection.parameters(), decoder);
+            ElasticsearchColumnHandle column = new ElasticsearchColumnHandle(List.of(name), type, new PrimitiveType(projection.runtimeType()), descriptor, false, false, false);
+            if ((outputColumns.containsKey(name) && !outputColumns.get(name).equals(column))
+                    || assignments.values().stream().map(ElasticsearchColumnHandle.class::cast).anyMatch(input -> input.remoteName().equals(name))) {
+                output.add(expression);
+                continue;
+            }
+            outputColumns.put(name, column);
+            output.add(new Variable(name, type));
+            changed = true;
+        }
+        if (!changed) {
+            return Optional.empty();
+        }
+        Set<String> needed = output.stream().flatMap(expression -> ConnectorExpressions.extractVariables(expression).stream()).map(Variable::getName).collect(toImmutableSet());
+        List<Assignment> resultAssignments = outputColumns.entrySet().stream().filter(entry -> needed.contains(entry.getKey()))
+                .map(entry -> new Assignment(entry.getKey(), entry.getValue(), ((ElasticsearchColumnHandle) entry.getValue()).type())).toList();
+        Set<ElasticsearchColumnHandle> columns = resultAssignments.stream().map(assignment -> (ElasticsearchColumnHandle) assignment.getColumn()).collect(toImmutableSet());
+        return Optional.of(new ProjectionApplicationResult<>(table.withColumns(columns), output, resultAssignments, false));
     }
 
     private static ConnectorExpression projectionInput(ConnectorExpression expression)
@@ -1592,6 +1679,7 @@ public class ElasticsearchMetadata
     {
         return column.supportsPredicates()
                 && column.elasticsearchType() instanceof PrimitiveType primitiveType
+                && primitiveType.supportsPatternQueries()
                 && (primitiveType.name().toLowerCase(ENGLISH).equals("keyword") || primitiveType.keyword().isPresent());
     }
 

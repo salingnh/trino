@@ -46,6 +46,11 @@ public final class StandardFunctions
     public static final FunctionName COALESCE_FUNCTION_NAME = new FunctionName("$coalesce");
 
     /**
+     * Evaluates a value once and applies a one-argument lambda to that value.
+     */
+    public static final FunctionName LET_FUNCTION_NAME = new FunctionName("$let");
+
+    /**
      * Searched CASE as condition/result pairs followed by a default value. Conditions are BOOLEAN and every result
      * has the call's type. At least one pair is required. Only the first TRUE branch (or default) is evaluated.
      */
@@ -55,6 +60,11 @@ public final class StandardFunctions
      * $cast function result type is determined by the {@link Call#getType()}
      */
     public static final FunctionName CAST_FUNCTION_NAME = new FunctionName("$cast");
+    /**
+     * Lazily evaluates its sole argument, returning NULL only for SQL errors handled by TRY.
+     */
+    public static final FunctionName TRY_FUNCTION_NAME = new FunctionName("$try");
+
     public static final FunctionName TRY_CAST_FUNCTION_NAME = new FunctionName("$try_cast");
     /**
      * A {@code char} to {@code varchar} cast under legacy semantics. The result type is determined by the {@link Call#getType()}.

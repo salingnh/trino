@@ -53,6 +53,7 @@ import io.trino.sql.ir.Expression;
 import io.trino.sql.ir.FieldReference;
 import io.trino.sql.ir.Let;
 import io.trino.sql.ir.Reference;
+import io.trino.sql.ir.Row;
 import io.trino.sql.planner.Symbol;
 import io.trino.sql.planner.iterative.rule.test.RuleTester;
 import io.trino.sql.planner.plan.Assignments;
@@ -72,6 +73,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static io.trino.operator.scalar.ArrayTransformFunction.ARRAY_TRANSFORM_NAME;
 import static io.trino.spi.expression.StandardFunctions.ADD_FUNCTION_NAME;
+import static io.trino.spi.expression.StandardFunctions.LET_FUNCTION_NAME;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.RowType.field;
 import static io.trino.spi.type.VarcharType.VARCHAR;
@@ -331,6 +333,55 @@ public class TestPushProjectionIntoTableScan
         Expression firstField = new FieldReference(input.toSymbolReference(), 0);
         Expression secondField = new FieldReference(input.toSymbolReference(), 1);
         Expression projection = new Let(local, firstField, new io.trino.sql.ir.Call(ADD_BIGINT, ImmutableList.of(local.toSymbolReference(), secondField)));
+        ConnectorExpression expectedProjection = new Call(
+                BIGINT,
+                LET_FUNCTION_NAME,
+                ImmutableList.of(
+                        new FieldDereference(BIGINT, new Variable(input.name(), ROW_TYPE), 0),
+                        new Lambda(
+                                new FunctionType(ImmutableList.of(BIGINT), BIGINT),
+                                ImmutableList.of(new Variable(local.name(), BIGINT)),
+                                new Call(BIGINT, ADD_FUNCTION_NAME, ImmutableList.of(
+                                        new Variable(local.name(), BIGINT),
+                                        new FieldDereference(BIGINT, new Variable(input.name(), ROW_TYPE), 1))))));
+        ColumnHandle projectedColumn = column("projected_call_" + expectedProjection, BIGINT);
+        MockConnectorFactory factory = createMockFactory(
+                ImmutableMap.of(input.name(), inputColumn),
+                Optional.of((session, table, projections, assignments) -> {
+                    assertThat(projections).containsExactly(expectedProjection);
+                    assertThat(assignments).containsExactlyEntriesOf(ImmutableMap.of(input.name(), inputColumn));
+                    return mockApplyProjection(session, table, projections, assignments);
+                }));
+
+        try (RuleTester ruleTester = RuleTester.builder().withDefaultCatalogConnectorFactory(factory).build()) {
+            ruleTester.assertThat(createRule(ruleTester))
+                    .withSession(MOCK_SESSION)
+                    .on(p -> p.project(
+                            Assignments.of(output, projection),
+                            p.tableScan(
+                                    ruleTester.getCurrentCatalogTableHandle(TEST_SCHEMA, TEST_TABLE),
+                                    ImmutableList.of(input),
+                                    ImmutableMap.of(input, inputColumn))))
+                    .matches(node(ProjectNode.class, node(TableScanNode.class))
+                            .with(ProjectNode.class, project -> {
+                                TableScanNode scan = (TableScanNode) project.getSource();
+                                assertThat(scan.getAssignments().values()).containsExactly(projectedColumn);
+                                assertThat(project.getAssignments().get(output)).isEqualTo(scan.getOutputSymbols().getFirst().toSymbolReference());
+                                return true;
+                            }));
+        }
+    }
+
+    @Test
+    public void testPushProjectionWithUnsupportedLetBody()
+    {
+        Symbol input = new Symbol(ROW_TYPE, "input");
+        ColumnHandle inputColumn = column(input.name(), input.type());
+        Symbol local = new Symbol(BIGINT, "let");
+        Symbol output = new Symbol(RowType.anonymousRow(BIGINT, BIGINT), "output");
+        Expression firstField = new FieldReference(input.toSymbolReference(), 0);
+        Expression secondField = new FieldReference(input.toSymbolReference(), 1);
+        Expression projection = new Let(local, firstField, new Row(ImmutableList.of(local.toSymbolReference(), secondField)));
         ConnectorExpression firstProjection = new FieldDereference(BIGINT, new Variable(input.name(), ROW_TYPE), 0);
         ConnectorExpression secondProjection = new FieldDereference(BIGINT, new Variable(input.name(), ROW_TYPE), 1);
         Map<ColumnHandle, Expression> projectedFields = ImmutableMap.of(

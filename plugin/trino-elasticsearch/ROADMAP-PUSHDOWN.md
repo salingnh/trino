@@ -134,15 +134,54 @@ If a proposed implementation cannot fit this matrix without replacing a foundati
 
 ## Test gate used for every implementation stage
 
-Run the narrowest unit tests first, then the connector module checks before marking a stage complete:
+The active backend matrix is Elasticsearch 8 and 9. Run the narrowest unit tests
+first, then the connector module checks before marking a stage complete. The
+current protocol is [TESTING-PUSHDOWN.en.md](TESTING-PUSHDOWN.en.md); ES7 is excluded
+from the active regression gate:
 
 ```bash
 ./mvnw -pl :trino-elasticsearch -Dtest=<affected-test-class> test
 ./mvnw -pl :trino-elasticsearch airstyle:check
-./mvnw -pl :trino-elasticsearch test
+./mvnw -pl :trino-elasticsearch '-Dtest=Test*,!TestElasticsearch7*' test
 ```
 
 GitHub CI must be green before a phase is marked complete. CI failures must be traced to their actual source; formatting, compile, planner, semantic, integration, and runtime failures are not interchangeable.
+
+## Expression coverage expansion: Elasticsearch 8 and 9
+
+The implementation covers the function families together, including regex. It
+extends the typed expression compiler, permanent Remote Predicate IR,
+EXACT/PREFILTER/residual contract, mapping proofs, request budgets, and existing
+SCROLL/PIT strategies. Native predicates remain preferred. No persistent index
+mapping changes or cluster-wide regex-script setting changes are required.
+
+| Work item | Implementation | Conservative boundary |
+| --- | --- | --- |
+| Typed function signatures | Shared registry for math/logarithms, bitwise, binary, literal regex, JSON and fixed temporal formats | Unknown overloads remain local with a diagnostic reason |
+| Casts and nullable control flow | Typed casts, TRY_CAST, lazy TRY/CASE/COALESCE, single-evaluation LET, multi-column expressions | SQL errors and resource/equivalence guards remain distinct; non-deterministic bodies stay local |
+| Native regex | Bounded parser translating supported syntax to Lucene automata, with differential Joni/RE2J tests | Unsupported grammar stays local; end-anchor supersets retain residuals; approximate shorthand needs UNSAFE |
+| JSON/binary/parsing/formatting | Bounded adapters integrated with the same compiler | Flat JSON paths, literal regex operations and fixed formats only; unsupported contexts retain SQL evaluation |
+| Computed projections | Request-scoped runtime fields with typed decoder descriptors | Only supported non-throwing scalar results; aggregation/sort/filter eligibility is not inferred from a synthetic column |
+| Diagnostics and gates | Signature/context/resource reasons, ES9 suites, ES8/ES9 CI matrix and optional benchmark | ES7 is excluded from active testing |
+
+The 2026-12-03 review corrections preserve SQL evaluation order through TRY and
+strict function arguments, reject ambiguous chained regex ranges, round temporal
+formatting consistently with Trino, retain unsupported time-zone offset errors,
+and disable keyword expression pushdown under index-level `ignore_above`.
+The dated regression evidence is recorded in the testing document.
+
+Validation follows [TESTING-PUSHDOWN.en.md](TESTING-PUSHDOWN.en.md). The test audit keeps
+predicate composition, source-value/mapping proofs, malformed scalar shape
+errors, resource ownership, query-shape restrictions and serialization contracts.
+The retired regex scanner tests now exercise the parser's semantic contract.
+Multi-column tests now verify both shared compilation and preservation of
+independent native branches. Core tests cover TRY translation and predicate
+eligibility, including rejection of non-deterministic bodies. Runtime acceptance
+compares results with pushdown disabled on ES8/ES9 under SCROLL and PIT.
+
+Local results and remaining CI gates are recorded with the validation commands in
+the testing document; implementation does not imply that every overload or regex
+grammar is eligible for remote execution.
 
 ---
 
@@ -774,6 +813,6 @@ Before coding any future phase, record answers to all of the following in the br
 - [ ] Is any code being introduced with a known removal/replacement phase? If yes, redesign before implementation.
 - [ ] Are compatibility bridges isolated from new functionality?
 - [ ] Are exactness, residual, NULL/missing, multi-valued-field, cancellation, and resource-lifecycle semantics defined?
-- [ ] What focused, connector, ES7/ES8, and CI gates prove completion?
+- [ ] What focused, connector, ES8/ES9, and CI gates prove completion?
 
 Update this file after every completed stage, including the exact tests/CI used to validate completion.

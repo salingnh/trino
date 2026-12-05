@@ -43,7 +43,7 @@ The following table details all general configuration properties:
 | `elasticsearch.port` | Port to use to connect to Elasticsearch. | `9200` |
 | `elasticsearch.default-schema-name` | The schema that contains all tables defined without a qualifying schema name. | `default` |
 | `elasticsearch.scroll-size` | Sets the maximum number of hits that can be returned with each [Elasticsearch scroll request](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-request-scroll.html#scroll-search-context). | `1000` |
-| `elasticsearch.search-strategy` | Pagination strategy: `SCROLL` or opt-in `PIT`. PIT requires Elasticsearch 7.17 or 8.x and permission to open and close point-in-time contexts. | `SCROLL` |
+| `elasticsearch.search-strategy` | Pagination strategy: `SCROLL` or opt-in `PIT`. PIT requires Elasticsearch 7.17, 8.x, or 9.x and permission to open and close point-in-time contexts. | `SCROLL` |
 | `elasticsearch.response-decoder` | Search response decoder: `MATERIALIZED` or opt-in `STREAMING`. Streaming materializes one hit tree at a time, independently of pagination strategy. | `MATERIALIZED` |
 | `elasticsearch.scroll-timeout` | [Duration](prop-type-duration) for Elasticsearch to keep the search context alive for scroll requests. | `1m` |
 | `elasticsearch.request-timeout` | Timeout [duration](prop-type-duration) for all Elasticsearch requests. | `10s` |
@@ -659,11 +659,36 @@ NULL, type, and error semantics:
 - Arithmetic `+`, `-`, `*`, `/`, `%`, `mod`, and unary minus; comparisons,
   `IS NOT DISTINCT FROM`, `IN`, `BETWEEN`, `AND`, `OR`, and `NOT`.
 - Numeric casts and `TRY_CAST`, `COALESCE`, `NULLIF`, and searched `CASE`.
-  Floating-point to integral or decimal casts remain local. Decimal arithmetic
-  is supported on decimal expressions derived from eligible array elements;
+  Integral, floating-point, and decimal casts preserve their rounding and overflow
+  behavior. VARCHAR-to-numeric/BOOLEAN, numeric-to-BOOLEAN, BOOLEAN-to-numeric,
+  integral/decimal/BOOLEAN-to-VARCHAR, and VARCHAR truncation are supported for
+  eligible signatures. Floating-point-to-VARCHAR and unsupported type pairs remain
+  local. Decimal arithmetic is supported on decimal expressions derived from eligible array elements;
   this does not add a decimal Elasticsearch array mapping.
 - `abs`, `ceil`/`ceiling`, `floor`, `round`, `truncate`, `sign`, `sqrt`, and
   `pow`/`power`, for supported signatures. Decimal rounding places must be constant.
+- DOUBLE `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`,
+  `tanh`, `exp`, `ln`, `log2`, `log10`, `log(base, number)`, `degrees`, and `radians`.
+- BIGINT `bitwise_not`, `bitwise_and`, `bitwise_or`, `bitwise_xor`, and `bit_count`;
+  typed integer left, logical right, and arithmetic right shifts.
+- `TRY` around supported operations whose failures represent SQL errors.
+  `CASE`, `IF`, and `COALESCE` preserve lazy branch evaluation; simple CASE
+  bindings evaluate their input once. TRY does not swallow resource or
+  equivalence guards, so those combinations remain local.
+- `to_hex`, `from_hex`, `to_base64`, `from_base64`, `to_base64url`,
+  `from_base64url`, `to_utf8`, and binary `length`. Binary intermediate values
+  and constants preserve unsigned byte comparison semantics. Encoding/decoding
+  uses bounded prefilters with a SQL residual. Scalar Elasticsearch `binary`
+  fields can use a runtime predicate that reads and decodes their original
+  base64 value from `_source`; this path also retains the SQL residual.
+- Literal-pattern `regexp_extract` (group zero), literal-pattern/replacement
+  `regexp_replace`, and `regexp_split`, including `cardinality` of the split.
+  General capture groups, replacement expressions, flags, and dynamic patterns
+  remain local when equivalence has not been established.
+- `json_extract_scalar(VARCHAR, '$.key')` can prefilter flat JSON objects.
+  Nested structures, escapes, duplicate keys, malformed input, and resource
+  limits admit the row for the original SQL residual. General JSON functions,
+  JSON-typed inputs, and other JSON paths remain local.
 - String `length`, `starts_with`, `ends_with`, `strpos`, `replace`, `concat`,
   `substr`/`substring`, `trim`, `ltrim`, `rtrim`, `lower`, `upper`, and constant
   SQL `LIKE` patterns with optional escape. Character positions use Unicode code
@@ -671,6 +696,14 @@ NULL, type, and error semantics:
 - UTC timestamp `year`, `month`, `day`/`day_of_month`, `hour`, `minute`, `second`,
   `day_of_week`/`dow`, `day_of_year`/`doy`, `date_trunc`, `date_add`, and fixed-unit
   `date_diff`. Calendar month, quarter, and year differences remain local.
+- Constant-format `date_parse`/`date_format` for `%Y-%m-%d`,
+  `%Y-%m-%d %H:%i:%s`, and `%Y%m%d`; corresponding numeric `format_datetime`
+  patterns use `yyyy`. `parse_datetime` supports `yyyy-MM-dd HH:mm:ss Z`
+  with numeric offsets. Formatting parsed fixed-offset timestamps preserves
+  their offset. Region-zone formatting and other patterns remain local or
+  require the SQL residual. Parsing respects TIMESTAMP(3) and TIMESTAMP(6)
+  result precision: scripts use milliseconds for precision 3 and microseconds
+  for precision 6. Mapped TIMESTAMP(3) values retain millisecond units.
 
 For example, both branches of this `OR` can be evaluated by Elasticsearch:
 
@@ -729,11 +762,10 @@ WHERE number > 10 OR mod(number, 2) = 0;
 ```
 
 The supported arithmetic, casts, nullable expressions, math functions, strings,
-and UTC timestamps follow the array expression allowlist above. Each compiled
-scalar expression refers to one column, with any number of references to that
-column. Separate predicates on different columns can be composed; an arithmetic
-expression combining two different columns remains local. Native scalar regexp
-predicates keep their existing full-text mode and residual policy.
+and timestamps follow the array expression allowlist above. Expressions combining
+multiple source-equivalent scalar columns can be compiled into one script.
+Separate predicates can still be composed. Native scalar regexp predicates keep
+their existing full-text mode and residual policy.
 
 Scalar NULL semantics are evaluated directly, including a missing field. For
 example, `coalesce(number, 100) > 10` can be exact and include NULL rows; the
@@ -769,6 +801,46 @@ Elasticsearch case matching can differ from Trino's `lower` or `upper`, includin
 for Unicode and uppercase letters in the pattern. `SAFE` and `DISABLED` retain
 the existing scalar script or local evaluation behavior. Plain `column LIKE
 pattern` predicates retain their existing case-sensitive native translation.
+
+Supported strict functions evaluate arguments in SQL order and stop at the first
+NULL argument. Later arguments that could fail are evaluated only when needed.
+`TRY` preserves this order for AND and OR. For example, with `n = 0`,
+`TRY(10 / n > 1 OR n = 0)` returns NULL, while
+`TRY(n = 0 OR 10 / n > 1)` returns TRUE.
+
+Fixed-format `date_format` and `format_datetime` round microsecond timestamps to
+milliseconds before formatting, including at midnight and before the epoch.
+`parse_datetime` retains Trino error handling for offsets outside the supported
+range of -14 to +14 hours by retaining those rows for SQL evaluation.
+Keyword fields subject to `index.mapping.ignore_above` require source evaluation
+for expression predicates and computed projections because doc values can omit
+strings that remain present in `_source`.
+
+For a keyword field with `index=false` and `doc_values=true`, native prefix
+pushdown requires Elasticsearch 8 or 9. Elasticsearch 7 keeps unsupported native
+prefix predicates and their inferred range constraints in Trino. Indexed keyword
+fields continue to use native prefix queries. If the connector cannot determine
+backend support, it keeps the predicate in Trino.
+
+### Computed projections
+
+With `scalar_script_pushdown_enabled=true`, supported non-throwing scalar
+expressions can also be evaluated as Elasticsearch runtime fields in `SELECT`.
+Integral, REAL, DOUBLE, BOOLEAN, and VARCHAR results use typed decoders. Missing
+or NULL results remain SQL NULL. Multiple input columns are supported.
+Fallible expressions and unsupported result types stay in Trino. Computed
+columns do not become eligible for aggregation, sorting, or further predicate
+pushdown merely because they have been projected. Both SCROLL and PIT requests
+preserve runtime projection definitions alongside runtime predicate fields.
+
+The native regex parser preserves grouping, alternation, explicit character
+classes, and validated quantifiers. It bounds pattern length, nesting, node
+count, and repetition counts. Dot excludes LF to match SQL regex behavior.
+End anchors use a lossless optional-final-LF candidate and retain the SQL
+residual. Lookaround, backreferences, inline flags, intersections, and unsupported
+escapes remain local. Ambiguous chained character ranges such as `[a-c-x]`
+and `[^a-c-x]` also stay in Trino because Joni and Lucene interpret them
+differently. Shorthand classes retain the explicit UNSAFE policy.
 
 ### Prefix predicate push down
 

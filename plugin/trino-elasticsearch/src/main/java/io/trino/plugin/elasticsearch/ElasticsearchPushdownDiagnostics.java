@@ -135,7 +135,7 @@ public class ElasticsearchPushdownDiagnostics
             case BOOLEAN_AND -> booleanAndTranslations.increment();
             case BOOLEAN_OR -> booleanOrTranslations.increment();
             case BOOLEAN_NOT_UNPROVEN -> booleanNotTranslations.increment();
-            case UNSUPPORTED_DOMAIN, UNSUPPORTED_EXPRESSION -> unsupportedTranslations.increment();
+            case UNSUPPORTED_DOMAIN, UNSUPPORTED_EXPRESSION, UNSUPPORTED_FUNCTION_SIGNATURE, UNSUPPORTED_JSON_CONTEXT, SCRIPT_RESOURCE_LIMIT -> unsupportedTranslations.increment();
             default -> {}
         }
 

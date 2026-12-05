@@ -46,6 +46,7 @@ import io.trino.sql.ir.FieldReference;
 import io.trino.sql.ir.In;
 import io.trino.sql.ir.IsNull;
 import io.trino.sql.ir.Lambda;
+import io.trino.sql.ir.Let;
 import io.trino.sql.ir.Logical;
 import io.trino.sql.ir.Reference;
 import io.trino.sql.ir.WhenClause;
@@ -770,6 +771,36 @@ public class TestConnectorExpressionTranslator
                                     new FunctionName(JSON_STRING_TO_MAP_NAME),
                                     List.of(new Variable("varchar_symbol_1", VARCHAR_TYPE))));
                 });
+    }
+
+    @Test
+    void testTranslateTryPreservesLaziness()
+    {
+        Expression body = new Reference(BIGINT, "bigint_symbol");
+        assertTranslationRoundTrips(
+                new Call(FUNCTIONS.resolveFunction("$try", fromTypes(new FunctionType(List.of(), BIGINT))), List.of(new Lambda(List.of(), body))),
+                new io.trino.spi.expression.Call(BIGINT, StandardFunctions.TRY_FUNCTION_NAME, List.of(new Variable("bigint_symbol", BIGINT))));
+        Expression random = new Call(FUNCTIONS.resolveFunction("random", fromTypes()), List.of());
+        assertTranslationToConnectorExpression(
+                TEST_SESSION,
+                new Call(FUNCTIONS.resolveFunction("$try", fromTypes(new FunctionType(List.of(), DOUBLE))), List.of(new Lambda(List.of(), random))),
+                Optional.empty());
+    }
+
+    @Test
+    void testTranslateLetPreservesSingleEvaluation()
+    {
+        Symbol local = new Symbol(BIGINT, "case_input");
+        Expression body = new Case(List.of(new WhenClause(new IsNull(new Reference(BIGINT, "case_input")), new Constant(BIGINT, 0L))), new Reference(BIGINT, "case_input"));
+        ConnectorExpression connectorBody = new io.trino.spi.expression.Call(BIGINT, CASE_FUNCTION_NAME, List.of(
+                new io.trino.spi.expression.Call(BOOLEAN, IS_NULL_FUNCTION_NAME, List.of(new Variable("case_input", BIGINT))),
+                new io.trino.spi.expression.Constant(0L, BIGINT),
+                new Variable("case_input", BIGINT)));
+        assertTranslationRoundTrips(
+                new Let(local, new Reference(BIGINT, "bigint_symbol"), body),
+                new io.trino.spi.expression.Call(BIGINT, StandardFunctions.LET_FUNCTION_NAME, List.of(
+                        new Variable("bigint_symbol", BIGINT),
+                        new io.trino.spi.expression.Lambda(new FunctionType(List.of(BIGINT), BIGINT), List.of(new Variable("case_input", BIGINT)), connectorBody))));
     }
 
     private void assertTranslationRoundTrips(Expression expression, ConnectorExpression connectorExpression)

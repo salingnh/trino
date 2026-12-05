@@ -94,7 +94,7 @@ public class TestSearchExecutionBenchmark
                     ElasticsearchConfig config = new ElasticsearchConfig()
                             .setHosts(List.of(server.getAddress().getHost()))
                             .setPort(server.getAddress().getPort())
-                            .setTlsEnabled(true)
+                            .setTlsEnabled(server.tlsEnabled())
                             .setTrustStorePath(new File(getResource("truststore.jks").toURI()))
                             .setTruststorePassword("123456")
                             .setVerifyHostnames(false)

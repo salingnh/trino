@@ -361,7 +361,7 @@ public class TestElasticsearchPredicatePushdownPlanner
                 TestingConnectorSession.builder().build(), expressionConstraint(column, regexp), SAFE);
         assertThat(result.residualExpressions()).containsExactly(regexp);
         assertThat(result.remotePredicate()).contains(new ElasticsearchRemotePredicate.Enforced(
-                new ElasticsearchRemotePredicate.Regexp("value", "(foo).*"), PREFILTER));
+                new ElasticsearchRemotePredicate.Regexp("value", "(foo)(\n)?"), PREFILTER));
     }
 
     @Test

@@ -50,6 +50,7 @@ import io.trino.sql.ir.Call;
 import io.trino.sql.ir.ComparisonOperator;
 import io.trino.sql.ir.Constant;
 import io.trino.sql.ir.Expression;
+import io.trino.sql.ir.Lambda;
 import io.trino.sql.ir.Logical;
 import io.trino.sql.ir.Match;
 import io.trino.sql.ir.MatchClause;
@@ -62,6 +63,7 @@ import io.trino.testing.TestingTransactionHandle;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -112,6 +114,7 @@ public class TestPushPredicateIntoTableScan
     private static final ConnectorTableHandle NAN_TABLE = new MockConnectorTableHandle(new SchemaTableName("schema", "nan_values"));
     private static final ConnectorTableHandle EXACT_NAN_TABLE = new MockConnectorTableHandle(new SchemaTableName("schema", "exact_nan_values"));
     private static final ConnectorTableHandle FILTERED_NAN_TABLE = new MockConnectorTableHandle(new SchemaTableName("schema", "filtered_nan_values"));
+    private static final ConnectorTableHandle TRY_TABLE = new MockConnectorTableHandle(new SchemaTableName("schema", "try_values"));
     private static final ColumnHandle NAN_COLUMN = new MockConnectorColumnHandle("x", DOUBLE);
     private static final ConnectorPartitioningHandle PARTITIONING_HANDLE = new ConnectorPartitioningHandle() {};
     private static final ColumnHandle MOCK_COLUMN_HANDLE = new MockConnectorColumnHandle("col", VARCHAR);
@@ -347,6 +350,31 @@ public class TestPushPredicateIntoTableScan
     }
 
     @Test
+    public void testPushTryWithDeterministicBody()
+    {
+        Session session = Session.builder(tester().getSession()).setCatalog(MOCK_CATALOG).build();
+        Expression body = comparison(EQUAL, new Call(MODULO_BIGINT, List.of(new Reference(BIGINT, "n"), new Constant(BIGINT, 5L))), new Constant(BIGINT, 0L));
+        Expression predicate = new Call(FUNCTIONS.resolveFunction("$try", fromTypes(new FunctionType(List.of(), BOOLEAN))), List.of(new Lambda(List.of(), body)));
+        tester().assertThat(pushPredicateIntoTableScan)
+                .withSession(session)
+                .on(p -> p.filter(predicate, p.tableScan(mockTableHandle(TRY_TABLE), List.of(p.symbol("n", BIGINT)), Map.of(p.symbol("n", BIGINT), new MockConnectorColumnHandle("n", BIGINT)))))
+                .matches(tableScan("try_values"));
+    }
+
+    @Test
+    public void testTryWithNonDeterministicBodyRemainsLocal()
+    {
+        Session session = Session.builder(tester().getSession()).setCatalog(MOCK_CATALOG).build();
+        Expression body = comparison(EQUAL, new Call(FUNCTIONS.resolveFunction("random", fromTypes()), List.of()), new Constant(DOUBLE, 0.0));
+        Expression predicate = new Call(FUNCTIONS.resolveFunction("$try", fromTypes(new FunctionType(List.of(), BOOLEAN))), List.of(new Lambda(List.of(), body)));
+        tester().assertThat(pushPredicateIntoTableScan)
+                .withSession(session)
+                .on(p -> p.filter(predicate, p.tableScan(mockTableHandle(TRY_TABLE), List.of(p.symbol("n", BIGINT)), Map.of(p.symbol("n", BIGINT), new MockConnectorColumnHandle("n", BIGINT)))))
+                // The ordinary simplifier removes TRY around this non-throwing body; random stays in the filter.
+                .matches(filter(body, tableScan("try_values")));
+    }
+
+    @Test
     public void testDoesNotFireIfRuleNotChangePlan()
     {
         tester().assertThat(pushPredicateIntoTableScan)
@@ -549,6 +577,13 @@ public class TestPushPredicateIntoTableScan
         MockConnectorFactory.Builder builder = MockConnectorFactory.builder();
         builder
                 .withApplyFilter((_, tableHandle, constraint) -> {
+                    if (tableHandle.equals(TRY_TABLE)) {
+                        assertThat(constraint.getExpression()).isEqualTo(new io.trino.spi.expression.Call(BOOLEAN, new FunctionName("$try"), List.of(
+                                new io.trino.spi.expression.Call(BOOLEAN, new FunctionName("$equal"), List.of(
+                                        new io.trino.spi.expression.Call(BIGINT, new FunctionName("$modulo"), List.of(new Variable("n", BIGINT), new io.trino.spi.expression.Constant(5L, BIGINT))),
+                                        new io.trino.spi.expression.Constant(0L, BIGINT))))));
+                        return Optional.of(new ConstraintApplicationResult<>(TRY_TABLE, TupleDomain.all(), io.trino.spi.expression.Constant.TRUE, false));
+                    }
                     if (tableHandle.equals(NAN_TABLE) || tableHandle.equals(EXACT_NAN_TABLE)) {
                         assertThat(constraint.getSummary()).isEqualTo(TupleDomain.withColumnDomains(ImmutableMap.of(
                                 NAN_COLUMN, Domain.create(ValueSet.of(DOUBLE, 1.0).complement(), false))));

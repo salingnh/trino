@@ -44,6 +44,21 @@ class TestElasticsearchQueryShapeMapping
     }
 
     @Test
+    void testIndexLevelIgnoreAboveDisablesKeywordPushdown()
+            throws Exception
+    {
+        var schema = new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(false, false, "value", new IndexMetadata.PrimitiveType("keyword"))));
+        var indices = JSON.readTree(
+                """
+                {"a":{"settings":{"index.mapping.ignore_above":"2"},"mappings":{"_meta":{"trino":{}},"properties":{"value":{"type":"keyword"}}}}}
+                """);
+        var field = ElasticsearchQueryShapeMapping.apply(schema, indices).fields().getFirst();
+        assertThat(field.predicateMappingSafe()).isFalse();
+        assertThat(field.supportsQueryShapes()).isFalse();
+        assertThat(eligible("{\"type\":\"long\"}", "{\"index.mapping.ignore_above\":\"2\"}", "")).isTrue();
+    }
+
+    @Test
     void testPredicateSafetyUsesEffectiveDefaultsButDoesNotRequireDocValues()
             throws Exception
     {

@@ -62,6 +62,7 @@ import static com.google.common.base.Predicates.equalTo;
 import static com.google.common.io.Resources.getResource;
 import static io.airlift.testing.Closeables.closeAllSuppress;
 import static io.trino.plugin.elasticsearch.ElasticsearchServer.ELASTICSEARCH_8_IMAGE;
+import static io.trino.plugin.elasticsearch.ElasticsearchSessionProperties.SCALAR_SCRIPT_PUSHDOWN_ENABLED;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.sql.ir.ComparisonOperator.EQUAL;
 import static io.trino.sql.ir.TestingIr.comparison;
@@ -125,7 +126,7 @@ final class TestElasticsearchProjectionPushdownPlans
                             .put("elasticsearch.scroll-size", "1000")
                             .put("elasticsearch.scroll-timeout", "1m")
                             .put("elasticsearch.request-timeout", "2m")
-                            .put("elasticsearch.tls.enabled", "true")
+                            .put("elasticsearch.tls.enabled", Boolean.toString(elasticsearch.tlsEnabled()))
                             .put("elasticsearch.tls.truststore-path", new File(getResource("truststore.jks").toURI()).getPath())
                             .put("elasticsearch.tls.truststore-password", "123456")
                             .put("elasticsearch.tls.verify-hostnames", "false")
@@ -196,20 +197,43 @@ final class TestElasticsearchProjectionPushdownPlans
                                 ImmutableMap.of("col0.x", equalTo(columnX), "col0.y", equalTo(columnY)))));
 
         // Projection and predicate pushdown
-        assertPlan(
-                "SELECT col0.x FROM " + tableName + " WHERE col0.x = col1 + 3 and col0.y = 2",
-                anyTree(
-                        filter(
-                                comparison(EQUAL, new Reference(BIGINT, "x"), new Call(ADD_BIGINT, ImmutableList.of(new Reference(BIGINT, "col1"), new Constant(BIGINT, 3L)))),
-                                tableScan(
-                                        table -> {
-                                            ElasticsearchTableHandle actualTableHandle = (ElasticsearchTableHandle) table;
-                                            return actualTableHandle.columns().equals(ImmutableSet.of(column1Handle, columnX))
-                                                    && actualTableHandle.constraint().isAll()
-                                                    && actualTableHandle.remotePredicate().equals(Optional.of(new ElasticsearchRemotePredicate.Term(columnY.predicateName(), 2L)));
-                                        },
-                                        TupleDomain.all(),
-                                        ImmutableMap.of("col1", equalTo(column1Handle), "x", equalTo(columnX))))));
+        for (boolean scalarScriptPushdown : List.of(false, true)) {
+            assertPlan(
+                    "SELECT col0.x FROM " + tableName + " WHERE col0.x = col1 + 3 and col0.y = 2",
+                    Session.builder(session)
+                            .setCatalogSessionProperty(CATALOG, SCALAR_SCRIPT_PUSHDOWN_ENABLED, Boolean.toString(scalarScriptPushdown))
+                            .build(),
+                    anyTree(
+                            filter(
+                                    comparison(EQUAL, new Reference(BIGINT, "x"), new Call(ADD_BIGINT, ImmutableList.of(new Reference(BIGINT, "col1"), new Constant(BIGINT, 3L)))),
+                                    tableScan(
+                                            table -> {
+                                                ElasticsearchTableHandle actualTableHandle = (ElasticsearchTableHandle) table;
+                                                if (!actualTableHandle.columns().equals(ImmutableSet.of(column1Handle, columnX)) || !actualTableHandle.constraint().isAll()) {
+                                                    return false;
+                                                }
+                                                ElasticsearchRemotePredicate.Term term = new ElasticsearchRemotePredicate.Term(columnY.predicateName(), 2L);
+                                                if (!scalarScriptPushdown) {
+                                                    return actualTableHandle.remotePredicate().equals(Optional.of(term));
+                                                }
+                                                assertThat(actualTableHandle.remotePredicate()).hasValueSatisfying(predicate ->
+                                                        assertThat(predicate).isInstanceOfSatisfying(ElasticsearchRemotePredicate.And.class, and -> {
+                                                            assertThat(and.predicates()).hasSize(2).contains(term);
+                                                            assertThat(and.predicates().stream()
+                                                                    .filter(ElasticsearchRemotePredicate.Enforced.class::isInstance)
+                                                                    .map(ElasticsearchRemotePredicate.Enforced.class::cast)
+                                                                    .toList())
+                                                                    .singleElement().satisfies(enforced -> {
+                                                                        assertThat(enforced.enforcement()).isEqualTo(ElasticsearchRemotePredicate.Enforcement.PREFILTER);
+                                                                        assertThat(enforced.predicate()).isInstanceOfSatisfying(ElasticsearchRemotePredicate.ScalarScript.class, script ->
+                                                                                assertThat(script.inputFields()).containsExactlyInAnyOrder(columnX.predicateName(), column1Handle.predicateName()));
+                                                                    });
+                                                        }));
+                                                return true;
+                                            },
+                                            TupleDomain.all(),
+                                            ImmutableMap.of("col1", equalTo(column1Handle), "x", equalTo(columnX))))));
+        }
 
         // Projection and predicate pushdown with overlapping columns
         assertPlan(
