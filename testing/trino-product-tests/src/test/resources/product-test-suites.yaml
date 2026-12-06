@@ -37,6 +37,7 @@ smoke-only:
   - redis
   - redshift
   - resource-group-managers
+  - rest-api
   - session-property-managers
   - singlestore
   - thrift

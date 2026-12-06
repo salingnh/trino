@@ -1,0 +1,5 @@
+ARG TRINO_BASE_IMAGE=trino:485-SNAPSHOT
+FROM ${TRINO_BASE_IMAGE}
+USER root
+COPY --chown=trino:trino runtime/plugin/ /usr/lib/trino/plugin/rest-api/
+USER trino:trino
