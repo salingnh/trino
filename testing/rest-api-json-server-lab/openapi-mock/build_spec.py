@@ -53,7 +53,7 @@ def build():
         "responses": paths["/customers"]["get"]["responses"]}}
     return {"openapi": "3.0.3", "info": {"title": "Trino schema inference demo", "version": "1.0.0",
             "description": "Read-only customers/orders mock. Schema inference demo; pagination remains explicit in connector YAML."},
-        "servers": [{"url": "http://172.16.11.138:13001"}], "paths": paths, "components": {"schemas": schemas}}
+        "servers": [{"url": "http://127.0.0.1:13001"}], "paths": paths, "components": {"schemas": schemas}}
 
 
 if __name__ == "__main__":

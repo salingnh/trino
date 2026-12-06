@@ -60,7 +60,7 @@ final class RestOperationsTable
     {
         var rows = InMemoryRecordSet.builder(metadata);
         for (RestTable table : tables) {
-            rows.addRow(table.name(), "SELECT", true, "Configured GET read operation");
+            rows.addRow(table.name(), "SELECT", true, "Configured " + table.plan().operation().method() + " read operation");
         }
         return rows.build().cursor();
     }

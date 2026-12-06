@@ -66,8 +66,8 @@ def handler(database):
                 with closing(connect(database)) as db:
                     count = db.execute("SELECT value FROM metadata WHERE name='rows'").fetchone()[0]
                 self.send_json(200, {"mock": True, "rows": count, "storage": "sqlite", "inputRequired": True,
-                                     "firstSource": "https://facebook.com/sangnv",
-                                     "lastSource": "https://facebook.com/sangnv" if count == 1 else f"https://facebook.com/user{count:07d}"})
+                                     "firstSource": "https://facebook.com/user0000001",
+                                     "lastSource": f"https://facebook.com/user{count:07d}"})
             elif path == "/stats":
                 with lock:
                     snapshot = dict(counters)

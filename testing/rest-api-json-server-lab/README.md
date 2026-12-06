@@ -1,24 +1,22 @@
 # Trino REST connector: các môi trường mock
 
-Stack độc lập trên `172.16.11.138`, đặt tại `/opt/trino-rest-api-demo`.
-VM hiện dùng **mock enrich: 1 triệu source profiles thật trong SQLite trên đĩa**,
+Stack độc lập đặt tại `testing/rest-api-json-server-lab` (mặc định bind
+`127.0.0.1`, có thể đổi qua `BIND_ADDRESS` trong `.env`).
+Lab mặc định dùng **mock enrich: 1 triệu source profiles trong SQLite trên đĩa**,
 chỉ nhận input qua POST; không có API list. Xem [hướng dẫn enrich](README-enrich.md)
 để biết curl, SQL, YAML và cách triển khai. Stack hiện chỉ có Trino và enrich-mock,
-dùng `compose.enrich.yaml`. Các container JSON Server/SQLite lớn và OpenAPI cũ đã
-được thay thế. File cấu hình và dữ liệu cũ được giữ để tham chiếu; các phần bên
-dưới mô tả những chế độ cũ, có thể khởi chạy riêng khi cần.
+dùng `compose.enrich.yaml`. Các cấu hình JSON Server/SQLite lớn và OpenAPI được giữ
+để tham chiếu và có thể khởi chạy riêng khi cần.
 
 | Thành phần | Địa chỉ |
 | --- | --- |
-| Trino UI / HTTP / JDBC | `http://172.16.11.138:18096` |
-| Mock REST API | `http://172.16.11.138:13000` |
-| Mock OpenAPI đang chạy | `http://172.16.11.138:13000/openapi.json` |
+| Trino UI / HTTP / JDBC | `http://127.0.0.1:18096` |
+| Mock REST API | `http://127.0.0.1:13000` |
+| Mock OpenAPI đang chạy | `http://127.0.0.1:13000/openapi.json` |
 | Bảng SQL đang chạy | `rest.default.extract_source` |
 
-Trino chạy một node, dùng base image hiện có
-`trino-production-ee86bc0a2e9:485-SNAPSHOT-amd64`, bổ sung plugin được build
-từ workspace này. Bytecode của 725 class SPI trong base image khớp SPI dùng
-để biên dịch plugin. Phiên bản server hiển thị theo commit base `ee86bc0`.
+Trino chạy một node, dùng base image `trino:485-SNAPSHOT` (hoặc truyền
+`TRINO_BASE_IMAGE` qua `--build-arg`), bổ sung plugin được build từ workspace này.
 JSON Server được ghim `1.0.0-beta.15`, dependencies nằm trong
 `mock/package-lock.json`.
 
@@ -30,7 +28,7 @@ JSON Server được ghim `1.0.0-beta.15`, dependencies nằm trong
 Python/SQLite chỉ đọc. Đây là mock riêng có cùng endpoint và envelope phân
 trang, không phải tiến trình JSON Server. Python chỉ dùng standard library.
 
-- DB: `/opt/trino-rest-api-demo/large-data/large.sqlite`, mount read-only,
+- DB: `./large-data/large.sqlite`, mount read-only,
   dung lượng 770.048.000 bytes sau khi tạo đủ dữ liệu và index.
 - `posts`: 10.000.000 dòng, ID chuỗi `1`..`10000000`, title `Post <id>`,
   views bằng `id % 1000`.
@@ -50,8 +48,8 @@ trang, không phải tiến trình JSON Server. Python chỉ dùng standard libr
   không nạp cả bảng vào RAM.
 
 ```sh
-curl 'http://172.16.11.138:13000/metadata'
-curl 'http://172.16.11.138:13000/posts?_page=1000&_per_page=10000'
+curl 'http://127.0.0.1:13000/metadata'
+curl 'http://127.0.0.1:13000/posts?_page=1000&_per_page=10000'
 ```
 
 `.env` trên VM thêm `COMPOSE_FILE=compose.yaml:compose.large.yaml:compose.openapi.yaml`, vì vậy các
@@ -96,7 +94,7 @@ parameter dạng số thành number, nên `id=2` không khớp ID chuỗi `"2"`.
 Mapping cố ý không pushdown filter chuỗi để giữ đúng kết quả SQL.
 
 ```sh
-curl 'http://172.16.11.138:13000/posts?_page=1&_per_page=1'
+curl 'http://127.0.0.1:13000/posts?_page=1&_per_page=1'
 ```
 
 ```sql
@@ -136,10 +134,10 @@ không có đảm bảo snapshot khi dữ liệu thay đổi giữa các trang. 
 bộ nhớ Trino theo kích thước dữ liệu phía build của JOIN. Các metrics connector
 vẫn có trong `rest.system.runtime_metrics`.
 
-## Vận hành trên VM
+## Vận hành
 
 ```sh
-cd /opt/trino-rest-api-demo
+cd testing/rest-api-json-server-lab
 docker compose ps
 docker compose logs --tail 100 trino json-server
 docker compose restart trino
@@ -178,7 +176,7 @@ Nếu chỉ cập nhật plugin và tag base cũ đã được dọn, có thể 
 xác nhận cùng SPI làm base qua `--build-arg TRINO_BASE_IMAGE=<image-tag>`.
 
 ```sh
-cd /opt/trino-rest-api-demo
+cd testing/rest-api-json-server-lab
 chown -R 1000:1000 mock/data
 docker compose config --quiet
 docker compose build
@@ -190,7 +188,7 @@ docker compose up -d
 Python 3 standard library, không cần cài dependencies. Với dataset lớn:
 
 ```sh
-cd /opt/trino-rest-api-demo
+cd testing/rest-api-json-server-lab
 python3 -m unittest discover -s large-mock -p 'test_*.py' -v
 python3 verify-large.py
 ```
@@ -202,11 +200,10 @@ Truy vấn COUNT đọc toàn bộ dữ liệu, không lấy COUNT từ metadata
 
 ## Mock OpenAPI và tài liệu Markdown
 
-Mock riêng ở `http://172.16.11.138:13001`, dataset ba khách hàng và sáu đơn hàng,
+Mock riêng ở `http://127.0.0.1:13001`, dataset ba khách hàng và sáu đơn hàng,
 không thay đổi dataset SQLite 20 triệu dòng. Hướng dẫn tiếng Việt nằm trong
 [rest-api-spec.md](../../docs/src/main/sphinx/connector/rest-api-spec.md), dùng
-ví dụ và chú thích từng dòng để giải thích YAML. Bản sao trên VM:
-`/opt/trino-rest-api-demo/rest-api-spec.md`.
+ví dụ và chú thích từng dòng để giải thích YAML.
 
 - `/openapi.json`: tài liệu OpenAPI 3.0.3, có operationId và response schema.
 - `/customers`, `/orders`: GET phân trang bằng `page`, `page_size`.
@@ -243,7 +240,7 @@ LEFT JOIN openapi.default.orders o ON c.id = o.customer_id
 GROUP BY c.name ORDER BY c.name;
 ```
 
-DBeaver: `jdbc:trino://172.16.11.138:18096/openapi/default`, username bất kỳ,
+DBeaver: `jdbc:trino://127.0.0.1:18096/openapi/default`, username bất kỳ,
 password trống, SSL tắt. Kết nối cũ tới catalog `rest` vẫn dùng được.
 
 Sau khi sửa schema hoặc mock, từ thư mục lab:
@@ -273,7 +270,7 @@ Không cần build lại Java plugin khi chỉ sửa chú thích, mock hoặc ma
 Với dataset nhỏ:
 
 ```sh
-cd /opt/trino-rest-api-demo
+cd testing/rest-api-json-server-lab
 python3 verify.py
 ```
 

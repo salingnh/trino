@@ -1,30 +1,28 @@
 # Mock enrich một triệu bản ghi
 
-Stack tại `/opt/trino-rest-api-demo` trên VM `172.16.11.138`, gồm hai container:
-`trino` và `enrich-mock`. Các container demo cũ đã được thay thế; file dữ liệu
-SQLite 20 triệu posts/comments cũ vẫn được giữ, không chạy service cũ.
+Stack tại `testing/rest-api-json-server-lab` (mặc định bind `127.0.0.1`, có thể đổi
+qua `BIND_ADDRESS` trong `.env`), gồm hai container: `trino` và `enrich-mock`. Các
+container demo khác (`large-mock`, `openapi-mock`) có thể chạy riêng khi cần.
 
 | Thành phần | Địa chỉ |
 | --- | --- |
-| Trino HTTP/JDBC | `172.16.11.138:18096` |
-| POST enrich | `http://172.16.11.138:13000/api/scrap-command/v1/Scrap/ExtractSource` |
-| OpenAPI | `http://172.16.11.138:13000/openapi.json` |
-| Metadata số bản ghi | `http://172.16.11.138:13000/metadata` |
+| Trino HTTP/JDBC | `127.0.0.1:18096` |
+| POST enrich | `http://127.0.0.1:13000/api/scrap-command/v1/Scrap/ExtractSource` |
+| OpenAPI | `http://127.0.0.1:13000/openapi.json` |
+| Metadata số bản ghi | `http://127.0.0.1:13000/metadata` |
 | Bảng SQL | `rest.default.extract_source` |
-| YAML trên host | `/opt/trino-rest-api-demo/etc-enrich/rest-enrich.yaml` |
-| Catalog trên host | `/opt/trino-rest-api-demo/etc-enrich/catalog/rest.properties` |
+| YAML trên host | `./etc-enrich/rest-enrich.yaml` |
+| Catalog trên host | `./etc-enrich/catalog/rest.properties` |
 
 ## Dữ liệu
 
-DB `/opt/trino-rest-api-demo/enrich-data/enrich.sqlite` chứa **1.000.000 dòng
-thật**, có unique index theo `url`, được mount read-only. Dữ liệu là synthetic:
-mock không truy cập Facebook, không crawl và không sửa dữ liệu khi gọi enrich.
+DB `./enrich-data/enrich.sqlite` chứa **1.000.000 dòng synthetic**,
+có unique index theo `url`, được mount read-only. Mock không truy cập
+Facebook, không crawl và không sửa dữ liệu khi gọi enrich.
 
-- Dòng 1 giữ nguyên response mẫu: URL `https://facebook.com/sangnv`, actor ID
-  `100001614198876`, username `sangnv`.
-- Dòng 2..1.000.000 có username `user0000002`..`user1000000`, URL tương ứng
-  `https://facebook.com/<username>`. Actor ID là `100001614198875 + số thứ tự`,
-  được lưu và trả dưới dạng chuỗi.
+- Dòng 1..1.000.000 có username `user0000001`..`user1000000`, URL tương ứng
+  `https://facebook.com/<username>`. Actor ID là `100000000000000 + số thứ tự`
+  (ví dụ dòng 1 là `100000000000001`), được lưu và trả dưới dạng chuỗi.
 - Các field còn lại: `source_type: 1`, `domain: facebook.com`, `is_social: true`,
   `type: user`, `platform: facebook`, `platform_alias: facebook.com`.
 
@@ -42,10 +40,10 @@ nhận để mô phỏng API mẫu; nội dung body là object JSON thông thư�
 
 ```sh
 curl -X POST \
-  'http://172.16.11.138:13000/api/scrap-command/v1/Scrap/ExtractSource' \
+  'http://127.0.0.1:13000/api/scrap-command/v1/Scrap/ExtractSource' \
   -H 'Accept: text/plain' \
   -H 'Content-Type: application/json' \
-  -d '{"parse_only":false,"parse_display_name":false,"sources":["https://facebook.com/sangnv"]}'
+  -d '{"parse_only":false,"parse_display_name":false,"sources":["https://facebook.com/user0000001"]}'
 ```
 
 ```json
@@ -54,9 +52,9 @@ curl -X POST \
   "message": "POST Request successful.",
   "result": [{
     "source_type": 1,
-    "actor_id": "100001614198876",
-    "actor_username": "sangnv",
-    "url": "https://facebook.com/sangnv",
+    "actor_id": "100000000000001",
+    "actor_username": "user0000001",
+    "url": "https://facebook.com/user0000001",
     "domain": "facebook.com",
     "is_social": true,
     "type": "user",
@@ -68,7 +66,7 @@ curl -X POST \
 
 ## SQL và YAML
 
-DBeaver dùng `jdbc:trino://172.16.11.138:18096/rest/default`, username bất kỳ,
+DBeaver dùng `jdbc:trino://127.0.0.1:18096/rest/default`, username bất kỳ,
 password trống, SSL tắt.
 
 ```sql
@@ -76,12 +74,12 @@ DESCRIBE rest.default.extract_source;
 
 SELECT actor_id, actor_username, url, is_social
 FROM rest.default.extract_source
-WHERE url = 'https://facebook.com/sangnv';
+WHERE url = 'https://facebook.com/user0000001';
 
 SELECT actor_username, url
 FROM rest.default.extract_source
 WHERE url IN (
-  'https://facebook.com/sangnv',
+  'https://facebook.com/user0000001',
   'https://facebook.com/user1000000'
 );
 ```

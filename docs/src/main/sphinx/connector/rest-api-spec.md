@@ -13,24 +13,25 @@ Cập nhật ngày 05/12/2026 cho checkout `485-SNAPSHOT`, nhánh
 | **Phân trang** | Lấy trang tiếp theo và dừng thế nào? | `pagination`, `end`, `limit` |
 | **HTTP** | Deadline và số lần thử lại là bao nhiêu? | `http.timeout`, `http.maxRetries` |
 
-## Bắt đầu từ ví dụ đang chạy trên VM
+## Bắt đầu từ ví dụ lab enrich
 
-VM hiện chỉ chạy Trino và mock enrich tại `172.16.11.138:18096`, bảng
+Lab Docker mặc định chạy Trino và mock enrich tại `127.0.0.1:18096`, bảng
 `rest.default.extract_source`. Mock có một triệu source profiles trong SQLite;
-endpoint POST bắt buộc truyền `sources`, không có API list. Hai mock cũ đã dừng;
-file dữ liệu và cấu hình cũ vẫn được giữ để tham chiếu.
+endpoint POST bắt buộc truyền `sources`, không có API list. Các mock khác trong
+lab (`large-mock`, `openapi-mock`) dùng để tham chiếu thêm các kiểu phân trang
+và schema.
 
 | Thành phần | Vị trí |
 | --- | --- |
-| API enrich | `http://172.16.11.138:13000/api/scrap-command/v1/Scrap/ExtractSource` |
-| YAML trên host | `/opt/trino-rest-api-demo/etc-enrich/rest-enrich.yaml` |
-| OpenAPI | `http://172.16.11.138:13000/openapi.json` |
-| JDBC | `jdbc:trino://172.16.11.138:18096/rest/default` |
+| API enrich | `http://127.0.0.1:13000/api/scrap-command/v1/Scrap/ExtractSource` |
+| YAML mẫu | `testing/rest-api-json-server-lab/etc-enrich/rest-enrich.yaml` |
+| OpenAPI | `http://127.0.0.1:13000/openapi.json` |
+| JDBC | `jdbc:trino://127.0.0.1:18096/rest/default` |
 
 ```sql
 SELECT actor_id, actor_username, url, is_social
 FROM rest.default.extract_source
-WHERE url IN ('https://facebook.com/sangnv', 'https://facebook.com/user1000000');
+WHERE url IN ('https://facebook.com/user0000001', 'https://facebook.com/user1000000');
 ```
 
 SQL trên gửi một POST với `sources` là array hai URL. YAML dùng `bodyTemplate`,
@@ -38,10 +39,10 @@ binding `sources` lấy cột `url`, `mode: values`, `required: true`; response 
 array tại `/result`. Không có input thì báo lỗi trước HTTP. Các cột infer từ
 OpenAPI operation `extractSources`. Actor ID là varchar, is_social là boolean.
 
-**File catalog chọn base URI và YAML.** Catalog `rest` hiện tại:
+**File catalog chọn base URI và YAML.** Catalog `rest` mẫu:
 
 ```properties
-# Host: /opt/trino-rest-api-demo/etc-enrich/catalog/rest.properties
+# File: testing/rest-api-json-server-lab/etc-enrich/catalog/rest.properties
 connector.name=rest_api
 rest-api.base-uri=http://enrich-mock:3000/
 rest-api.mapping-file=/etc/trino/rest-enrich.yaml
@@ -49,9 +50,9 @@ rest-api.mapping-file=/etc/trino/rest-enrich.yaml
 
 Docker mount thư mục `etc-enrich` vào `/etc/trino`. `enrich-mock` là tên service
 Docker. Các ví dụ posts/comments/customers dưới đây giải thích những kiểu API
-khác nhau, là cấu hình tham khảo của các lab cũ, không phải các bảng đang chạy.
+khác nhau trong các lab tham chiếu.
 Hướng dẫn mock enrich nằm trong `testing/rest-api-json-server-lab/README-enrich.md`
-của repository và `/opt/trino-rest-api-demo/README-enrich.md` trên VM.
+của repository.
 
 ## Phân biệt path, rows và pointer trước khi đọc YAML
 
@@ -328,8 +329,8 @@ openapi: /opt/rest-api/openapi.json
 ```
 
 Đường dẫn tương đối được tính từ thư mục chứa YAML. URL hỗ trợ HTTP/HTTPS.
-Trên host, tài liệu mẫu ở `/opt/trino-rest-api-demo/openapi-mock/openapi.json`;
-có thể xem tại `http://172.16.11.138:13001/openapi.json`.
+Trên host, tài liệu mẫu ở `testing/rest-api-json-server-lab/openapi-mock/openapi.json`;
+có thể xem tại `http://127.0.0.1:13001/openapi.json`.
 
 YAML chọn operation và quy tắc đọc; **không khai báo columns**:
 

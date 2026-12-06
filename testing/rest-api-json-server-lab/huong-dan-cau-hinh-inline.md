@@ -63,7 +63,7 @@ openapi: http://enrich-mock:3000/openapi.json
 # openapi: /etc/trino/openapi.json        # Đường dẫn tuyệt đối bên trong container Trino.
 # openapi: openapi.json                   # Tương đối từ thư mục chứa YAML mapping: /etc/trino.
 # Với mount hiện tại, đặt file trên host tại:
-# /opt/trino-rest-api-demo/etc-enrich/openapi.json
+# testing/rest-api-json-server-lab/etc-enrich/openapi.json
 
 http:                                   # Cấu hình HTTP chung cho các bảng.
   timeout: 60s                          # Deadline gồm kết nối, đọc response, retry/backoff.

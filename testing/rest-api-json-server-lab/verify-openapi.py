@@ -11,8 +11,8 @@ from verify import fetch_json, query
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--trino", default="http://172.16.11.138:18096")
-    parser.add_argument("--mock", default="http://172.16.11.138:13001")
+    parser.add_argument("--trino", default="http://127.0.0.1:18096")
+    parser.add_argument("--mock", default="http://127.0.0.1:13001")
     parser.add_argument("--output", default="results/verification-openapi.json")
     args = parser.parse_args()
     checks = {}

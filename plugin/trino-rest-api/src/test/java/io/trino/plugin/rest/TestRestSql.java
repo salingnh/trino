@@ -114,6 +114,10 @@ final class TestRestSql
                 runner.installPlugin(new RestPlugin());
                 runner.createCatalog("rest", "rest_api", Map.of("rest-api.base-uri", config.getBaseUri().toString(), "rest-api.mapping-file", mapping.toString()));
                 assertThat(runner.execute("SHOW TABLES").getRowCount()).isEqualTo(4);
+                assertThat(runner.execute("SELECT reason FROM rest.system.table_operations WHERE table_name = 'orders'").getOnlyValue())
+                        .isEqualTo("Configured GET read operation");
+                assertThat(runner.execute("SELECT reason FROM rest.system.table_operations WHERE table_name = 'customers'").getOnlyValue())
+                        .isEqualTo("Configured POST read operation");
                 assertThat(methods).isEmpty();
                 assertThat(runner.execute("SELECT count(*) FROM orders").getOnlyValue()).isEqualTo(2L);
                 assertThat(methods).containsExactly("GET", "GET");

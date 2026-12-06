@@ -343,7 +343,7 @@ final class RestPlanParser
         Set<String> names = Set.of(allowed);
         node.properties().forEach(entry -> {
             require(names.contains(entry.getKey()), "Unknown YAML field: " + entry.getKey());
-            if (Set.of("onTransportError", "respectRetryAfter", "readOnly").contains(entry.getKey())) {
+            if (entry.getKey().equals("readOnly")) {
                 require(entry.getValue().isBoolean(), "Expected a boolean: " + entry.getKey());
             }
         });

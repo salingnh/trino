@@ -37,7 +37,7 @@ class TestEnrichMock(unittest.TestCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 20)
             self.assertEqual(db.execute("SELECT count(DISTINCT url) FROM sources").fetchone()[0], 20)
-            plan = db.execute("EXPLAIN QUERY PLAN SELECT actor_id FROM sources WHERE url=?", ("https://facebook.com/sangnv",)).fetchone()[3]
+            plan = db.execute("EXPLAIN QUERY PLAN SELECT actor_id FROM sources WHERE url=?", ("https://facebook.com/user0000001",)).fetchone()[3]
             self.assertIn("INDEX", plan)
             with self.assertRaises(sqlite3.OperationalError):
                 db.execute("DELETE FROM sources")
@@ -47,12 +47,12 @@ class TestEnrichMock(unittest.TestCase):
             seed(self.database.parent / "bad.sqlite", rows=0)
 
     def test_lookup_first_last_order_missing_and_sql_escaping(self):
-        urls = ["https://facebook.com/user0000020", "https://facebook.com/sangnv", "https://facebook.com/not-found", "' OR 1=1 --"]
+        urls = ["https://facebook.com/user0000020", "https://facebook.com/user0000001", "https://facebook.com/not-found", "' OR 1=1 --"]
         with closing(connect(self.database)) as db:
             rows = list(lookup(db, urls))
-        self.assertEqual([row["actor_username"] for row in rows], ["user0000020", "sangnv"])
-        self.assertEqual(rows[1], {"source_type": 1, "actor_id": "100001614198876", "actor_username": "sangnv",
-            "url": "https://facebook.com/sangnv", "domain": "facebook.com", "is_social": True,
+        self.assertEqual([row["actor_username"] for row in rows], ["user0000020", "user0000001"])
+        self.assertEqual(rows[1], {"source_type": 1, "actor_id": "100000000000001", "actor_username": "user0000001",
+            "url": "https://facebook.com/user0000001", "domain": "facebook.com", "is_social": True,
             "type": "user", "platform": "facebook", "platform_alias": "facebook.com"})
 
     def test_mandatory_input_and_typed_flags(self):
@@ -66,14 +66,14 @@ class TestEnrichMock(unittest.TestCase):
     def test_http_both_json_media_types_and_response_shape(self):
         with running_api(self.database) as base:
             for media in ("application/json", "application/json-patch+json"):
-                body = {"parse_only": False, "parse_display_name": False, "sources": ["https://facebook.com/sangnv"]}
+                body = {"parse_only": False, "parse_display_name": False, "sources": ["https://facebook.com/user0000001"]}
                 request = Request(base + ENDPOINT, data=json.dumps(body).encode(), headers={"Content-Type": media, "Accept": "text/plain"})
                 with urlopen(request, timeout=5) as response:
                     result = json.load(response)
                     self.assertIn("application/json", response.headers["Content-Type"])
                 self.assertEqual(result["statusCode"], 200)
                 self.assertEqual(result["message"], "POST Request successful.")
-                self.assertEqual(result["result"][0]["actor_id"], "100001614198876")
+                self.assertEqual(result["result"][0]["actor_id"], "100000000000001")
             with urlopen(base + "/stats", timeout=5) as response:
                 self.assertEqual(json.load(response)["successfulRequests"], 2)
 
@@ -98,7 +98,7 @@ class TestEnrichMock(unittest.TestCase):
         self.assertEqual(document, build())
         self.assertEqual(document["paths"][ENDPOINT]["post"]["operationId"], "extractSources")
         with closing(connect(self.database)) as db:
-            row = next(lookup(db, ["https://facebook.com/sangnv"]))
+            row = next(lookup(db, ["https://facebook.com/user0000001"]))
         self.assertEqual(set(row), set(document["components"]["schemas"]["Source"]["properties"]))
 
 

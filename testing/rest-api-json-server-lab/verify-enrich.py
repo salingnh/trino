@@ -11,14 +11,14 @@ from urllib.request import Request, urlopen
 from verify import fetch_json, query
 
 ENDPOINT = "/api/scrap-command/v1/Scrap/ExtractSource"
-FIRST = "https://facebook.com/sangnv"
+FIRST = "https://facebook.com/user0000001"
 LAST = "https://facebook.com/user1000000"
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--trino", default="http://172.16.11.138:18096")
-    parser.add_argument("--mock", default="http://172.16.11.138:13000")
+    parser.add_argument("--trino", default="http://127.0.0.1:18096")
+    parser.add_argument("--mock", default="http://127.0.0.1:13000")
     parser.add_argument("--output", default="results/verification-enrich.json")
     args = parser.parse_args()
     checks = {}
@@ -40,8 +40,8 @@ def main():
         response = post({"parse_only": False, "parse_display_name": False, "sources": [FIRST]}, media)
         expect("api_status_" + media, response["statusCode"], 200)
         expect("api_message_" + media, response["message"], "POST Request successful.")
-        expect("api_first_" + media, response["result"], [{"source_type": 1, "actor_id": "100001614198876",
-            "actor_username": "sangnv", "url": FIRST, "domain": "facebook.com", "is_social": True,
+        expect("api_first_" + media, response["result"], [{"source_type": 1, "actor_id": "100000000000001",
+            "actor_username": "user0000001", "url": FIRST, "domain": "facebook.com", "is_social": True,
             "type": "user", "platform": "facebook", "platform_alias": "facebook.com"}])
     expect("api_last", post({"sources": [LAST]})["result"][0]["actor_username"], "user1000000")
     urls = [f"https://facebook.com/user{i:07d}" for i in range(999001, 1000001)]
@@ -72,20 +72,20 @@ def main():
         "source_type": "bigint", "actor_id": "varchar", "actor_username": "varchar", "url": "varchar",
         "domain": "varchar", "is_social": "boolean", "type": "varchar", "platform": "varchar", "platform_alias": "varchar"})
     expect("sql_first", query(args.trino, f"SELECT actor_id, actor_username, is_social, source_type FROM rest.default.extract_source WHERE url = '{FIRST}'"),
-           [["100001614198876", "sangnv", True, 1]])
+           [["100000000000001", "user0000001", True, 1]])
     expect("sql_last", query(args.trino, f"SELECT actor_username FROM rest.default.extract_source WHERE url = '{LAST}'"), [["user1000000"]])
     before = fetch_json(args.mock + "/stats")["postRequests"]
     expect("sql_array", query(args.trino, f"SELECT url FROM rest.default.extract_source WHERE url IN ('{FIRST}', '{LAST}') ORDER BY url"), [[FIRST], [LAST]])
     expect("sql_array_one_request", fetch_json(args.mock + "/stats")["postRequests"] - before, 1)
     expect("sql_unknown", query(args.trino, "SELECT actor_id FROM rest.default.extract_source WHERE url = 'https://facebook.com/not-found'"), [])
     expect("sql_join", query(args.trino, f"SELECT e.actor_username, v.label FROM rest.default.extract_source e JOIN (VALUES ('{FIRST}', 'first'), ('{LAST}', 'last')) v(url,label) ON e.url=v.url WHERE e.url IN ('{FIRST}', '{LAST}') ORDER BY v.label"),
-           [["sangnv", "first"], ["user1000000", "last"]])
+           [["user0000001", "first"], ["user1000000", "last"]])
     before = fetch_json(args.mock + "/stats")["postRequests"]
     error = query(args.trino, "SELECT * FROM rest.default.extract_source", allow_error=True)
     expect("sql_input_required", "Missing required REST body parameter: sources" in error["message"], True)
     expect("sql_missing_input_no_http", fetch_json(args.mock + "/stats")["postRequests"], before)
     for _ in range(2):
-        expect("sql_repeated_read", query(args.trino, f"SELECT actor_username FROM rest.default.extract_source WHERE url = '{FIRST}'"), [["sangnv"]])
+        expect("sql_repeated_read", query(args.trino, f"SELECT actor_username FROM rest.default.extract_source WHERE url = '{FIRST}'"), [["user0000001"]])
     expect("no_response_cache", fetch_json(args.mock + "/stats")["postRequests"] - before, 2)
     before = fetch_json(args.mock + "/stats")["postRequests"]
     error = query(args.trino, f"INSERT INTO rest.default.extract_source (url) VALUES ('{FIRST}')", allow_error=True)

@@ -45,10 +45,10 @@ def seed(path, rows=1_000_000, batch_size=50_000, progress=print):
                 WITH RECURSIVE seq(i) AS (
                     SELECT ? UNION ALL SELECT i+1 FROM seq WHERE i < ?
                 ), profiles AS (
-                    SELECT i, CASE WHEN i=1 THEN 'sangnv' ELSE 'user' || printf('%07d', i) END username FROM seq
+                    SELECT i, 'user' || printf('%07d', i) username FROM seq
                 )
                 INSERT INTO sources
-                SELECT i, 1, CAST(100001614198875+i AS TEXT), username,
+                SELECT i, 1, CAST(100000000000000+i AS TEXT), username,
                        'https://facebook.com/' || username, 'facebook.com', 1,
                        'user', 'facebook', 'facebook.com' FROM profiles
             """, (first, last))
