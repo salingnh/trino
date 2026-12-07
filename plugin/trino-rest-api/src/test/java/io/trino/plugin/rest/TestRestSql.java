@@ -66,8 +66,12 @@ final class TestRestSql
             api.server.createContext("/customers/search", exchange -> {
                 try (exchange) {
                     methods.add(exchange.getRequestMethod());
-                    bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                    byte[] bytes = "{\"data\":[{\"id\":42,\"name\":\"Nguyen\",\"active\":true}],\"next_cursor\":null}".getBytes(StandardCharsets.UTF_8);
+                    String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    bodies.add(requestBody);
+                    String data = requestBody.contains("99")
+                            ? "[{\"id\":99,\"name\":\"Tran\",\"active\":true}]"
+                            : "[{\"id\":42,\"name\":\"Nguyen\",\"active\":true}]";
+                    byte[] bytes = ("{\"data\":" + data + ",\"next_cursor\":null}").getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(200, bytes.length);
                     exchange.getResponseBody().write(bytes);
                 }
@@ -98,9 +102,9 @@ final class TestRestSql
             tables.set("customers_template", template);
             var array = customers.deepCopy();
             var arrayRead = (ObjectNode) array.path("read");
-            arrayRead.put("bodyTemplate", "{\"groups\":[{\"ids\":{{ids}},\"active\":{{active}}}]}");
+            arrayRead.put("bodyTemplate", "{\"groups\":[{\"ids\":[{{id}}],\"active\":{{active}}}]}");
             var arrayBindings = arrayRead.putObject("bodyTemplateParameters");
-            arrayBindings.putObject("ids").put("column", "id").put("mode", "values").putArray("default");
+            arrayBindings.putObject("id").put("column", "id").putNull("default");
             arrayBindings.putObject("active").put("column", "active").putNull("default");
             tables.set("customers_array", array);
             Path mapping = directory.resolve("tables.json");
@@ -132,8 +136,20 @@ final class TestRestSql
                 var templated = RestClient.JSON.readTree(bodies.getLast());
                 assertThat(templated.at("/filters/id").asLong()).isEqualTo(42);
                 assertThat(templated.at("/filters/active").booleanValue()).isTrue();
-                assertThat(runner.execute("SELECT name FROM customers_array WHERE id IN (42, 99) AND active = true").getOnlyValue()).isEqualTo("Nguyen");
-                assertThat(RestClient.JSON.readTree(bodies.getLast()).at("/groups/0/ids").toString()).isEqualTo("[42,99]");
+                int beforeIn = bodies.size();
+                assertThat(runner.execute("SELECT name FROM customers_array WHERE id IN (42, 99) AND active = true ORDER BY name").getOnlyColumnAsSet())
+                        .containsExactly("Nguyen", "Tran");
+                List<String> arrayIds = bodies.subList(beforeIn, bodies.size()).stream()
+                        .map(bodyText -> {
+                            try {
+                                return RestClient.JSON.readTree(bodyText).at("/groups/0/ids").toString();
+                            }
+                            catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        })
+                        .toList();
+                assertThat(arrayIds).containsExactly("[42]", "[99]");
                 assertThat(runner.execute("SELECT count(*) FROM orders o JOIN customers_template c ON o.customer_id = c.id").getOnlyValue()).isEqualTo(2L);
                 assertThat(runner.execute("SELECT count(*) FROM orders o JOIN customers c ON o.customer_id = c.id").getOnlyValue()).isEqualTo(2L);
                 int requests = methods.size();
@@ -180,8 +196,12 @@ final class TestRestSql
             });
             api.server.createContext("/items/search", exchange -> {
                 try (exchange) {
-                    bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                    byte[] bytes = "{\"data\":[{\"id\":10,\"label\":\"alpha\"}]}".getBytes(StandardCharsets.UTF_8);
+                    String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    bodies.add(requestBody);
+                    String response = requestBody.contains("20")
+                            ? "{\"data\":[{\"id\":20,\"label\":\"beta\"}]}"
+                            : "{\"data\":[{\"id\":10,\"label\":\"alpha\"}]}";
+                    byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(200, bytes.length);
                     exchange.getResponseBody().write(bytes);
                 }
@@ -217,7 +237,7 @@ final class TestRestSql
                           method: POST
                           path: /items/search
                           bodyTemplateDelimiters: ["${", "}"]
-                          bodyTemplate: '{"id":${id}}'
+                          bodyTemplate: '{"sources":[${id}]}'
                           bodyTemplateParameters:
                             id:
                               column: id
@@ -253,9 +273,19 @@ final class TestRestSql
 
                 assertThat(runner.execute("SELECT label FROM dynamic_rest.default.items WHERE id = 10").getOnlyValue())
                         .isEqualTo("alpha");
-                assertThat(runner.execute("SELECT label FROM dynamic_rest.default.items_search WHERE id = 10").getOnlyValue())
-                        .isEqualTo("alpha");
-                assertThat(RestClient.JSON.readTree(bodies.getLast()).toString()).isEqualTo("{\"id\":10}");
+                assertThat(runner.execute("SELECT label FROM dynamic_rest.default.items_search WHERE id IN (10, 20) ORDER BY label").getOnlyColumnAsSet())
+                        .containsExactly("alpha", "beta");
+                List<String> searchBodies = bodies.stream()
+                        .map(bodyText -> {
+                            try {
+                                return RestClient.JSON.readTree(bodyText).toString();
+                            }
+                            catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        })
+                        .toList();
+                assertThat(searchBodies).containsExactly("{\"sources\":[10]}", "{\"sources\":[20]}");
 
                 runner.execute("DROP CATALOG dynamic_rest");
                 runner.execute(

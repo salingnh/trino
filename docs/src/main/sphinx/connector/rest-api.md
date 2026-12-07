@@ -56,8 +56,9 @@ POST bodies use a JSON string in `bodyTemplate` with named bindings in
 `bodyTemplateParameters`. Template delimiters default to `{{` and `}}`; override
 them with `bodyTemplateDelimiters: ["<<", ">>"]`. Placeholders occupy whole JSON
 values without surrounding quotes. Values are JSON encoded, preserving types
-and escaping strings. Templates support nested arrays and finite SQL `IN`
-values through `mode: values`. The removed `body` and `bodyParameters` YAML
+and escaping strings. Each placeholder binds a single value per request, and
+finite SQL `IN` filters repeat the request sequentially for each matching value.
+The removed `body`, `bodyParameters`, and `bodyTemplateParameters.mode` YAML
 fields are rejected at catalog startup.
 
 API authentication uses one optional catalog property:

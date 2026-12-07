@@ -34,8 +34,8 @@ FROM rest.default.extract_source
 WHERE url IN ('https://facebook.com/user0000001', 'https://facebook.com/user1000000');
 ```
 
-SQL trên gửi một POST với `sources` là array hai URL. YAML dùng `bodyTemplate`,
-binding `sources` lấy cột `url`, `mode: values`, `required: true`; response đọc
+SQL trên lần lượt gửi hai request POST (mỗi URL một request) với `"sources": [{{sources}}]`.
+YAML dùng `bodyTemplate`, binding `sources` lấy cột `url`, `required: true`; response đọc
 array tại `/result`. Không có input thì báo lỗi trước HTTP. Các cột infer từ
 OpenAPI operation `extractSources`. Actor ID là varchar, is_social là boolean.
 
@@ -589,34 +589,41 @@ read:
     {
       "tenant": "example",
       "filters": {
-        "groups": [{"ids": {{ids}}, "active": {{active}}}]
+        "groups": [{"ids": [{{id}}], "active": {{active}}}]
       }
     }
   bodyTemplateParameters:
-    ids:                           # Tên placeholder {{ids}}.
+    id:                            # Tên placeholder {{id}}.
       column: id                   # Lấy điều kiện từ cột SQL id.
-      mode: values                 # IN (1, 3) -> array [1, 3].
-      default: []                  # SELECT * gửi array rỗng.
+      default: null                # SELECT * gửi null.
     active:
       column: active
       default: null                # SELECT * gửi null.
   response: {format: json, shape: array, rows: /data}
 ```
 
-Body được gửi:
+Body được gửi lần lượt cho hai request (`id = 1`, rồi `id = 3`):
 
 ```json
 {
   "tenant": "example",
-  "filters": {"groups": [{"ids": [1, 3], "active": true}]}
+  "filters": {"groups": [{"ids": [1], "active": true}]}
 }
 ```
 
-Có thể đặt placeholder bên trong array như `"sources": [{{url}}]` để gán một
-URL, hoặc thay cả array bằng `"sources": {{urls}}` với `mode: values` để nhận
-nhiều URL từ SQL IN. Không cần khai báo index hay đường dẫn binding.
+```json
+{
+  "tenant": "example",
+  "filters": {"groups": [{"ids": [3], "active": true}]}
+}
+```
 
-Khi không có WHERE, ví dụ trên dùng default `ids: []`, `active: null`. Mock quy
+Mỗi placeholder luôn thay đúng **một giá trị đơn** cho mỗi request (ví dụ đặt
+bên trong array `"sources": [{{url}}]`). Khi SQL dùng `IN (...)`, connector tự
+lặp lại request tuần tự cho từng giá trị thay vì tự đóng thành array. Không cần
+khai báo index hay đường dẫn binding.
+
+Khi không có WHERE, ví dụ trên dùng default `id: null`, `active: null`. Mock quy
 ước đó là không lọc; API khác có thể có quy ước khác. Để bắt buộc SQL cung cấp
 input, bỏ default và đặt `required: true`.
 
@@ -641,7 +648,6 @@ ngắn `name: name`, hoặc object:
 | Trường | Mặc định | Ý nghĩa |
 | --- | --- | --- |
 | `column` | Không có | Cột SQL để lấy điều kiện; nếu bỏ thì phải có `default` |
-| `mode` | `scalar` | `scalar`: một giá trị từ điều kiện bằng; `values`: array từ điều kiện bằng hoặc IN hữu hạn |
 | `default` | Không có | Giá trị JSON khi không có binding; có thể là string, number, boolean, object, array hoặc null |
 | `required` | `true` nếu không có default, ngược lại `false` | Thiếu giá trị thì lỗi trước HTTP; false và không có default thì render null |
 
@@ -671,13 +677,14 @@ Template chỉ áp dụng cho body, chưa áp dụng cho path, query hay header.
 
 ### Điều kiện SQL nào được bind?
 
-`queryParameters` và body `mode: scalar` chỉ bind điều kiện bằng một giá trị
-scalar khác NULL. Body `mode: values` bind tập giá trị hữu hạn từ `IN` hoặc
-điều kiện bằng, thành JSON array; thứ tự phần tử không phải hợp đồng. Các điều
-kiện khoảng, IS NULL, biểu thức không thể chuyển thành tập giá trị và giá trị
-cấu trúc không được bind. Trino vẫn lọc lại các điều kiện đó trên response API;
-nếu tham số bắt buộc không bind được thì query thất bại trước HTTP. Chọn default
-phù hợp với quy ước API nếu cần hỗ trợ SELECT không có WHERE.
+`queryParameters` chỉ bind điều kiện bằng một giá trị scalar khác NULL. Body
+`bodyTemplateParameters` bind tập giá trị hữu hạn từ điều kiện bằng hoặc `IN`
+(mỗi giá trị chạy một request tuần tự theo template); trường `mode` cũ đã bị
+loại bỏ và bị từ chối khi nạp catalog. Các điều kiện khoảng, IS NULL, biểu thức
+không thể chuyển thành tập giá trị và giá trị cấu trúc không được bind. Trino
+vẫn lọc lại các điều kiện đó trên response API; nếu tham số bắt buộc không bind
+được thì query thất bại trước HTTP. Chọn default phù hợp với quy ước API nếu cần
+hỗ trợ SELECT không có WHERE.
 
 Query parameter dùng chuỗi URL. Body dùng JSON đúng kiểu như phần trên. Sau khi
 thay placeholder trong template, connector mới thêm tham số phân trang. Retry

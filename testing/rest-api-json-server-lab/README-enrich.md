@@ -84,14 +84,14 @@ WHERE url IN (
 );
 ```
 
-`url = ...` tạo array một phần tử; `url IN (...)` tạo array nhiều phần tử trong
-**một POST**. Không cần phân trang, vì API trả các kết quả cho input đã cung cấp.
+`url = ...` gửi một POST với `"sources": [<url>]`; `url IN (...)` lặp lại tuần tự
+**một POST cho mỗi URL**. Không cần phân trang, vì API trả các kết quả cho input đã cung cấp.
 `SELECT * FROM rest.default.extract_source` không có điều kiện cung cấp URL sẽ
 báo thiếu `sources` trước HTTP; không được hiểu là list toàn bộ dữ liệu.
 
-`etc-enrich/rest-enrich.yaml` chỉ dùng `bodyTemplate`, dấu bọc mặc định `{{`/`}}`.
-Placeholder `sources` lấy cột SQL `url`, `mode: values`, `required: true`, không
-có default. Các cột được infer từ OpenAPI operation `extractSources`, tại array
+`etc-enrich/rest-enrich.yaml` chỉ dùng `bodyTemplate` với `"sources": [{{sources}}]`,
+dấu bọc mặc định `{{`/`}}`. Placeholder `sources` lấy cột SQL `url`, `required: true`,
+không có default. Các cột được infer từ OpenAPI operation `extractSources`, tại array
 `/result`. Response echo đúng URL đã tra cứu để Trino kiểm tra lại filter SQL.
 
 ## Build, tạo DB và vận hành

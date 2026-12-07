@@ -17,12 +17,11 @@ tables:
         {
           "parse_only": false,
           "parse_display_name": false,
-          "sources": {{sources}}
+          "sources": [{{sources}}]
         }
       bodyTemplateParameters:
         sources:
           column: url
-          mode: values
           required: true
       response:
         format: json

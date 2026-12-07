@@ -31,19 +31,18 @@ tables:                                 # Danh sách bảng SQL được connect
       # Dấu bọc mặc định là {{ và }}. Có thể đổi cặp dấu bên dưới nếu cần.
       bodyTemplateDelimiters: ["{{", "}}"]
       # Hai cờ parse_* gửi boolean false cố định; nghiệp vụ do API quy định.
-      # {{sources}} sẽ thành array URL; không bọc placeholder trong dấu nháy.
+      # {{sources}} thay bằng một URL; đặt trong [{{sources}}] vì template không tự bọc array.
       # Không thêm comment # vào bên trong JSON dưới đây.
       bodyTemplate: |                   # Chuỗi nhiều dòng; kết thúc khi YAML giảm mức thụt lề.
         {
           "parse_only": false,
           "parse_display_name": false,
-          "sources": {{sources}}
+          "sources": [{{sources}}]
         }
 
       bodyTemplateParameters:           # Khai báo giá trị cho các placeholder trong body.
         sources:                        # Khớp tên biến {{sources}} trong template.
-          column: url                   # Lấy điều kiện SQL từ cột url.
-          mode: values                  # url = ... hoặc url IN (...) -> một JSON array.
+          column: url                   # url = ... hoặc url IN (...) -> lặp 1 request cho mỗi URL.
           required: true                # Không có input/default thì lỗi trước HTTP; ở đây không có default.
 
       response:                         # Cách chuyển response API thành các dòng SQL.
@@ -85,19 +84,18 @@ tables:                                 # Danh sách bảng SQL được connect
       # Dấu bọc mặc định là {{ và }}. Có thể đổi cặp dấu bên dưới nếu cần.
       bodyTemplateDelimiters: ["{{", "}}"]
       # Hai cờ parse_* gửi boolean false cố định; nghiệp vụ do API quy định.
-      # {{sources}} sẽ thành array URL; không bọc placeholder trong dấu nháy.
+      # {{sources}} thay bằng một URL; đặt trong [{{sources}}] vì template không tự bọc array.
       # Không thêm comment # vào bên trong JSON dưới đây.
       bodyTemplate: |                   # Chuỗi nhiều dòng; kết thúc khi YAML giảm mức thụt lề.
         {
           "parse_only": false,
           "parse_display_name": false,
-          "sources": {{sources}}
+          "sources": [{{sources}}]
         }
 
       bodyTemplateParameters:           # Khai báo giá trị cho các placeholder trong body.
         sources:                        # Khớp tên biến {{sources}} trong template.
-          column: url                   # Lấy điều kiện SQL từ cột url đã infer từ OpenAPI.
-          mode: values                  # url = ... hoặc url IN (...) -> một JSON array.
+          column: url                   # url = ... hoặc url IN (...) -> lặp 1 request cho mỗi URL.
           required: true                # Không có input/default thì lỗi trước HTTP; ở đây không có default.
 
       response:                         # Cách chuyển response API thành các dòng SQL.

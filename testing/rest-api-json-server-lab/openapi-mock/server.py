@@ -40,8 +40,9 @@ def search_customers(body):
         raise ValueError("Expected one filter group")
     ids = groups[0].get("ids", [])
     active = groups[0].get("active")
-    if not isinstance(ids, list) or any(type(value) is not int for value in ids):
+    if not isinstance(ids, list) or any(value is not None and type(value) is not int for value in ids):
         raise ValueError("ids must be an integer array")
+    ids = [value for value in ids if value is not None]
     if active is not None and type(active) is not bool:
         raise ValueError("active must be boolean or null")
     page, size = body.get("page", 1), body.get("page_size", 2)

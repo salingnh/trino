@@ -96,6 +96,8 @@ final class RestReadSource
     private final List<JsonPointer> pointers;
     private final MemoryContext memory;
     private final Set<String> visited = new HashSet<>();
+    private List<Map<String, JsonNode>> bodyCombinations;
+    private int combinationIndex;
     private long page;
     private String token;
     private URI nextUri;
@@ -130,13 +132,18 @@ final class RestReadSource
 
     static Request request(RestRuntime runtime, RestHandle handle, long page, String token, URI next)
     {
+        return request(runtime, handle, handle.table().plan().body().expand(handle.bodyNodes()).getFirst(), page, token, next);
+    }
+
+    static Request request(RestRuntime runtime, RestHandle handle, Map<String, JsonNode> bodyValues, long page, String token, URI next)
+    {
         RestPlan plan = handle.table().plan();
         var read = plan.read();
         var paging = read.path("pagination");
         boolean post = plan.operation().method().equals("POST");
         Map<String, String> parameters = new LinkedHashMap<>(handle.parameters());
         Map<String, String> headers = new LinkedHashMap<>();
-        ObjectNode body = plan.body().build(handle.bodyNodes());
+        ObjectNode body = plan.body().build(bodyValues);
         long size = paging.path("pageSize").asLong(1);
         if (read.path("mode").asText().equals("paged")) {
             if (!paging.path("type").asText().equals("next_url")) {
@@ -198,11 +205,14 @@ final class RestReadSource
     private boolean open()
     {
         RestPlan plan = handle.table().plan();
-        if (page >= plan.pageLimit()) {
+        if (bodyCombinations == null) {
+            bodyCombinations = plan.body().expand(handle.bodyNodes());
+        }
+        if (combinationIndex >= bodyCombinations.size() || page >= plan.pageLimit()) {
             finished = true;
             return false;
         }
-        request = request(runtime, handle, page, token, nextUri);
+        request = request(runtime, handle, bodyCombinations.get(combinationIndex), page, token, nextUri);
         requestMemory = request.bodyLength() * 4L;
         setMemory(pageMemory + requestMemory + visited.size() * 128L);
         String signature = request.signature(plan.operation().method());
@@ -294,7 +304,18 @@ final class RestReadSource
         request = null;
         requestMemory = 0;
         page++;
-        finished = end || page >= plan.pageLimit();
+        if (end || page >= plan.pageLimit()) {
+            combinationIndex++;
+            if (combinationIndex >= bodyCombinations.size()) {
+                finished = true;
+            }
+            else {
+                page = 0;
+                token = null;
+                nextUri = null;
+                visited.clear();
+            }
+        }
     }
 
     @Override

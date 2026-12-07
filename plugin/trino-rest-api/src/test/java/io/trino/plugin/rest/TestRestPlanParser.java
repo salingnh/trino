@@ -128,12 +128,12 @@ final class TestRestPlanParser
             throws Exception
     {
         var table = TestingRestReader.table(config, TestingRestReader.definition());
-        var handle = new RestHandle(table, Map.of("tenant", "a"), Map.of("id", RestClient.JSON.getNodeFactory().numberNode(42)));
+        var handle = new RestHandle(table, Map.of("tenant", "a"), Map.of("id", List.of(RestClient.JSON.getNodeFactory().numberNode(42))));
         String json = RestClient.JSON.writeValueAsString(handle);
         assertThat(json).doesNotContain("columns", "pagination", "resources");
         var decoded = RestClient.JSON.readValue(json, RestHandle.class);
         assertThat(decoded).isEqualTo(handle);
-        assertThat(new RestTableRegistry(List.of(table)).resolve(decoded).bodyNodes().get("id").asLong()).isEqualTo(42);
+        assertThat(new RestTableRegistry(List.of(table)).resolve(decoded).bodyNodes().get("id").getFirst().asLong()).isEqualTo(42);
         var invalid = new RestHandle(decoded.tableName(), "changed", decoded.parameters(), decoded.bodyValues(), null);
         assertThatThrownBy(() -> new RestTableRegistry(List.of(table)).resolve(invalid)).hasMessageContaining("fingerprint mismatch");
     }

@@ -20,6 +20,7 @@ import io.trino.spi.type.Type;
 import io.trino.spi.type.TypeUtils;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,19 +32,16 @@ import static io.trino.plugin.rest.RestPlanParser.require;
 
 final class RestBody
 {
-    record Binding(String key, String column, boolean values, boolean required, JsonNode fallback)
+    record Binding(String key, String column, boolean required, JsonNode fallback)
     {
-        JsonNode bind(Domain domain, Type type)
+        List<JsonNode> bind(Domain domain, Type type)
         {
-            if (values) {
-                if (domain.isNullAllowed() || !domain.getValues().isDiscreteSet()) {
-                    return null;
-                }
-                var result = RestClient.JSON.createArrayNode();
-                domain.getValues().getDiscreteSet().forEach(value -> result.add(json(type, value)));
-                return result;
+            if (domain.isNullAllowed() || !domain.getValues().isDiscreteSet()) {
+                return List.of();
             }
-            return domain.isSingleValue() ? json(type, domain.getSingleValue()) : null;
+            return domain.getValues().getDiscreteSet().stream()
+                    .map(value -> json(type, value))
+                    .toList();
         }
 
         private static JsonNode json(Type type, Object nativeValue)
@@ -67,20 +65,17 @@ final class RestBody
             parameters.properties().forEach(entry -> {
                 JsonNode config = entry.getValue();
                 if (!config.isTextual()) {
-                    fields(config, "column", "mode", "required", "default");
+                    require(!config.has("mode"), "bodyTemplateParameters.mode has been removed; placeholders always bind one value per request and SQL IN values repeat the request");
+                    fields(config, "column", "required", "default");
                 }
                 require(entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]*"), "Invalid bodyTemplate parameter name");
                 String column = config.isTextual() ? config.asText() : config.path("column").asText(null);
                 require(column != null || config.has("default"), "Template parameter requires column or default");
                 require(column == null || !column.isBlank(), "Body parameter column must be nonempty");
-                String mode = config.path("mode").asText("scalar");
-                require(!config.has("mode") || config.path("mode").isTextual(), "Body parameter mode must be a string");
                 require(!config.has("column") || config.path("column").isTextual(), "Template column must be a string");
-                require(Set.of("scalar", "values").contains(mode), "Invalid body parameter mode");
                 require(!config.has("required") || config.path("required").isBoolean(), "required must be a boolean");
                 JsonNode fallback = config.has("default") ? config.path("default").deepCopy() : RestClient.JSON.missingNode();
-                require(!mode.equals("values") || fallback.isMissingNode() || fallback.isArray(), "values default must be an array");
-                configured.add(new Binding(entry.getKey(), column, mode.equals("values"), config.path("required").asBoolean(fallback.isMissingNode()), fallback));
+                configured.add(new Binding(entry.getKey(), column, config.path("required").asBoolean(fallback.isMissingNode()), fallback));
             });
         }
         bindings = List.copyOf(configured);
@@ -111,6 +106,65 @@ final class RestBody
     void validateColumns(List<RestColumn> columns)
     {
         bindings.forEach(binding -> require(binding.column() == null || columns.stream().anyMatch(column -> column.name().equals(binding.column())), "Unknown body parameter column: " + binding.column()));
+    }
+
+    List<Map<String, JsonNode>> expand(Map<String, List<JsonNode>> supplied)
+    {
+        List<Map<String, JsonNode>> combinations = List.of(Map.of());
+        Map<String, List<Binding>> groups = new LinkedHashMap<>();
+        for (Binding binding : bindings) {
+            if (binding.column() != null) {
+                groups.computeIfAbsent(binding.column(), _ -> new ArrayList<>()).add(binding);
+            }
+        }
+        Set<String> handledColumns = new HashSet<>();
+        for (Binding binding : bindings) {
+            if (binding.column() == null) {
+                JsonNode value = binding.fallback();
+                require(!binding.required() || !value.isMissingNode(), "Missing required REST body parameter: " + binding.key());
+                JsonNode resolved = value.isMissingNode() ? RestClient.JSON.nullNode() : value;
+                combinations = appendValue(combinations, List.of(binding), resolved);
+                continue;
+            }
+            if (!handledColumns.add(binding.column())) {
+                continue;
+            }
+            List<Binding> group = groups.get(binding.column());
+            List<JsonNode> values = group.stream()
+                    .map(item -> supplied.getOrDefault(item.key(), List.of()))
+                    .filter(list -> !list.isEmpty())
+                    .findFirst()
+                    .orElse(List.of());
+            if (!values.isEmpty()) {
+                List<Map<String, JsonNode>> expanded = new ArrayList<>();
+                for (JsonNode value : values) {
+                    expanded.addAll(appendValue(combinations, group, value));
+                }
+                combinations = List.copyOf(expanded);
+            }
+            else {
+                for (Binding item : group) {
+                    JsonNode fallback = item.fallback();
+                    require(!item.required() || !fallback.isMissingNode(), "Missing required REST body parameter: " + item.key());
+                    JsonNode resolved = fallback.isMissingNode() ? RestClient.JSON.nullNode() : fallback;
+                    combinations = appendValue(combinations, List.of(item), resolved);
+                }
+            }
+        }
+        return combinations;
+    }
+
+    private static List<Map<String, JsonNode>> appendValue(List<Map<String, JsonNode>> combinations, List<Binding> group, JsonNode value)
+    {
+        List<Map<String, JsonNode>> next = new ArrayList<>(combinations.size());
+        for (Map<String, JsonNode> existing : combinations) {
+            Map<String, JsonNode> updated = new LinkedHashMap<>(existing);
+            for (Binding item : group) {
+                updated.put(item.key(), value);
+            }
+            next.add(Map.copyOf(updated));
+        }
+        return List.copyOf(next);
     }
 
     ObjectNode build(Map<String, JsonNode> supplied)

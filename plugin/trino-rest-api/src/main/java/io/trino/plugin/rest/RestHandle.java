@@ -18,13 +18,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.trino.spi.connector.ConnectorTableHandle;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static java.util.Objects.requireNonNull;
 
-public record RestHandle(String tableName, String fingerprint, Map<String, String> parameters, Map<String, String> bodyValues, @JsonIgnore RestTable table)
+public record RestHandle(String tableName, String fingerprint, Map<String, String> parameters, Map<String, List<String>> bodyValues, @JsonIgnore RestTable table)
         implements ConnectorTableHandle
 {
     public RestHandle(RestTable table, Map<String, String> parameters)
@@ -32,9 +33,9 @@ public record RestHandle(String tableName, String fingerprint, Map<String, Strin
         this(table, parameters, Map.of());
     }
 
-    public RestHandle(RestTable table, Map<String, String> parameters, Map<String, JsonNode> bodyValues)
+    public RestHandle(RestTable table, Map<String, String> parameters, Map<String, List<JsonNode>> bodyValues)
     {
-        this(table.name(), fingerprint(table), parameters, bodyValues.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().toString())), table);
+        this(table.name(), fingerprint(table), parameters, bodyValues.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().stream().map(JsonNode::toString).toList())), table);
     }
 
     public RestHandle
@@ -42,21 +43,21 @@ public record RestHandle(String tableName, String fingerprint, Map<String, Strin
         requireNonNull(tableName, "tableName is null");
         requireNonNull(fingerprint, "fingerprint is null");
         parameters = Map.copyOf(parameters);
-        bodyValues = Map.copyOf(bodyValues);
+        bodyValues = bodyValues.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
     }
 
     @JsonIgnore
-    Map<String, JsonNode> bodyNodes()
+    Map<String, List<JsonNode>> bodyNodes()
     {
         // Handle transport crosses the server/plugin Jackson classloader boundary.
-        return bodyValues.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> {
+        return bodyValues.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().stream().map(value -> {
             try {
-                return RestClient.JSON.readTree(entry.getValue());
+                return RestClient.JSON.readTree(value);
             }
             catch (IOException e) {
                 throw RestJson.failure(e);
             }
-        }));
+        }).toList()));
     }
 
     @Override

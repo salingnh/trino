@@ -84,14 +84,13 @@ tables:
         {
           "tenant": "example",
           "filters": {
-            "groups": [{"ids": {{ids}}, "active": {{active}}}]
+            "groups": [{"ids": [{{id}}], "active": {{active}}}]
           }
         }
       bodyTemplateParameters:
-        ids:
+        id:
           column: id
-          mode: values
-          default: []
+          default: null
         active:
           column: active
           default: null
