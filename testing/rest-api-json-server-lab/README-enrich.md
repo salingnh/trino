@@ -94,6 +94,10 @@ dấu bọc cố định `{{`/`}}`. Placeholder `sources` lấy cột SQL `url`,
 không có default. Các cột được infer từ OpenAPI operation `extractSources`, tại array
 `/result`. Response echo đúng URL đã tra cứu để Trino kiểm tra lại filter SQL.
 
+Nếu bật `catalog.management=dynamic`, có thể tạo catalog động qua SQL bằng thuộc tính
+`rest-api.mapping-yaml` mà không cần copy file YAML lên worker; xem thêm ví dụ chi
+tiết ở [hướng dẫn cấu hình inline & SQL](huong-dan-cau-hinh-inline.md).
+
 ## Build, tạo DB và vận hành
 
 Từ thư mục lab, tạo dataset một lần; generator từ chối ghi đè DB đã có:
@@ -124,7 +128,7 @@ Mock giới hạn container 256 MiB; Trino 4 GiB, JVM heap 2 GiB, giữ streamin
 `retry-policy=NONE`. YAML HTTP có timeout `60s`, maxRetries `2`. Không thêm quota
 bộ nhớ, cache hay rate limit vào connector.
 
-`verify-enrich.py` kiểm tra HTTP, schema infer, URL đầu/cuối, batch, IN, JOIN,
+`verify-enrich.py` kiểm tra HTTP, schema infer, URL đầu/cuối, batch API trực tiếp, SQL IN (lặp 1 POST/URL), JOIN,
 thiếu input không phát HTTP, không cache, từ chối SQL ghi và giải phóng bộ nhớ.
 Kết quả lưu trong `results/verification-enrich.json`. Số dòng vật lý và index
 của DB được kiểm tra riêng khi seed và khi triển khai.

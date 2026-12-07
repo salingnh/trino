@@ -1,7 +1,6 @@
 # Đặc tả REST API connector và YAML v1
 
-Cập nhật ngày 05/12/2026 cho checkout `485-SNAPSHOT`, nhánh
-`Feat/rest-api-connector`, nền `internal/production`.
+Cập nhật ngày 07/12/2026 cho checkout `485-SNAPSHOT`, nền `internal/production`.
 
 ## Các nhóm cấu hình chính
 
@@ -470,10 +469,16 @@ Ba cấu hình cũ `rest-api.authorization`, `rest-api.api-key-header`,
 chuyển sang `rest-api.bearer-token`. Connector chỉ hỗ trợ Bearer token hoặc không auth.
 
 Mọi request dữ liệu và next URL phải cùng origin với base URI. Không tự follow
-redirect. Schema remote được lấy lúc tạo catalog; file cấu hình/schema có giới hạn
-16 MiB; fetch schema HTTP/HTTPS dùng ngân sách http ở gốc YAML và không gửi credential
-API sang URL schema. Các node phải nạp cùng YAML, plugin, base URI và credential API. Handle mang
-fingerprint cấu hình; worker từ chối handle không khớp.
+redirect. Schema remote được lấy lúc tạo catalog; các file đọc từ đĩa
+(`rest-api.mapping-file` hoặc `openapi` cục bộ) và OpenAPI tải qua HTTP/HTTPS có
+giới hạn 16 MiB (chuỗi `rest-api.mapping-yaml` không có trần kích thước riêng của
+connector); fetch schema HTTP/HTTPS dùng ngân sách `http` ở gốc YAML và không gửi
+credential API sang URL schema. Khi dùng `rest-api.mapping-file`, mọi node phải nạp
+cùng file YAML; khi dùng `catalog.management=dynamic` với `rest-api.mapping-yaml`,
+Trino phân phối cấu hình catalog qua coordinator mà không cần copy file YAML sang
+worker (vẫn cần cùng plugin, `base-uri`, credential API và file OpenAPI cục bộ nếu
+khai báo đường dẫn đĩa). Handle mang fingerprint cấu hình; worker từ chối handle
+không khớp.
 
 ## 3. Cấu hình HTTP
 
@@ -623,8 +628,8 @@ sau khi đọc YAML.
 Placeholder phải chiếm **toàn bộ một giá trị JSON**, không bọc trong dấu nháy.
 Ví dụ `"name": {{name}}` đúng; `"name": "{{name}}"` và
 `"name": "prefix-{{name}}"` bị từ chối. Connector tự JSON encode chuỗi, thêm
-nháy và escape ký tự cần thiết. Số và boolean giữ nguyên kiểu, array không bị
-biến thành string. Chuỗi chứa dấu nháy, xuống dòng hoặc cả `{{...}}` từ dữ liệu
+nháy và escape ký tự cần thiết. Số và boolean giữ nguyên kiểu; giá trị `default`
+dạng object hoặc array cũng giữ nguyên cấu trúc JSON thay vì biến thành string. Chuỗi chứa dấu nháy, xuống dòng hoặc cả `{{...}}` từ dữ liệu
 SQL được xem là dữ liệu, không bị thay thế lần thứ hai. Không có vòng lặp,
 biểu thức hoặc thực thi code trong template.
 
@@ -658,7 +663,10 @@ header.
 `queryParameters` chỉ bind điều kiện bằng một giá trị scalar khác NULL. Body
 `bodyTemplateParameters` bind tập giá trị hữu hạn từ điều kiện bằng hoặc `IN`
 (mỗi giá trị chạy một request tuần tự theo template); trường `mode` cũ đã bị
-loại bỏ và bị từ chối khi nạp catalog. Các điều kiện khoảng, IS NULL, biểu thức
+loại bỏ và bị từ chối khi nạp catalog. Nhiều placeholder cùng bind vào một cột SQL
+nhận cùng một giá trị trong mỗi request; khi `IN (...)` xuất hiện trên nhiều cột
+SQL khác nhau, connector chạy tuần tự qua tích Đề-các (Cartesian product) các giá
+trị đó và reset phân trang cho từng tổ hợp. Các điều kiện khoảng, IS NULL, biểu thức
 không thể chuyển thành tập giá trị và giá trị cấu trúc không được bind. Trino
 vẫn lọc lại các điều kiện đó trên response API; nếu tham số bắt buộc không bind
 được thì query thất bại trước HTTP. Chọn default phù hợp với quy ước API nếu cần
@@ -808,12 +816,19 @@ thông tin quan sát, không phải cấu hình quota hoặc giới hạn dữ l
 
 ## 8. Migration và nghiệm thu
 
-YAML cũ chứa apis, recovery, rateLimit, parallelism, write hoặc writeExecution bị
+YAML cũ chứa `apis`, `recovery`, `rateLimit`, `parallelism`, `write` hoặc `writeExecution` bị
 từ chối. Các thuộc tính catalog `rest-api.control-*` đã defunct và làm startup lỗi.
-Đặt method/path trực tiếp trong read; thay retry cũ bằng http.timeout/maxRetries;
-xóa scope partition trong limit. Xóa `resources`, `read.safety` và các thuộc tính
+Đặt `method`/`path` trực tiếp trong `read`; thay retry cũ bằng `http.timeout`/`http.maxRetries`;
+xóa scope partition trong `limit`. Xóa `resources`, `read.safety` và các thuộc tính
 `rest-api.max-pages`, `rest-api.max-response-bytes`. Chuyển `rest-api.spec-location`
-sang trường `openapi` ở gốc YAML. Mapping vẫn version 1 vì connector chưa phát hành.
+sang trường `openapi` ở gốc YAML, và chuyển `rest-api.authorization`, `rest-api.api-key-header`,
+`rest-api.api-key` sang `rest-api.bearer-token`. Có thể truyền nội dung YAML trực tiếp qua
+`rest-api.mapping-yaml` (hoặc giữ `rest-api.mapping-file`). Các trường YAML đã bỏ và bị từ chối
+khi nạp catalog gồm: `body`, `bodyParameters` (chuyển sang `bodyTemplate` và
+`bodyTemplateParameters`), `bodyTemplateDelimiters` (luôn dùng `{{` và `}}`),
+`bodyTemplateParameters.<name>.mode` (placeholder luôn bind đơn giá trị và tự lặp request tuần tự
+khi SQL dùng `IN`), `response.format` và `response.shape` (chỉ hỗ trợ JSON, connector tự suy
+diễn array/object tại `response.rows`). Mapping vẫn giữ `version: 1` vì connector chưa phát hành.
 Dừng query cũ trước khi thay handle/plugin; dữ liệu NFS cũ do vận hành đối soát và dọn.
 
 Nghiệm thu: GET/POST đúng payload, retry giữ body, deadline gồm body/backoff,

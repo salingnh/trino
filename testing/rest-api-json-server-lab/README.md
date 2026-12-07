@@ -3,8 +3,10 @@
 Stack độc lập đặt tại `testing/rest-api-json-server-lab` (mặc định bind
 `127.0.0.1`, có thể đổi qua `BIND_ADDRESS` trong `.env`).
 Lab mặc định dùng **mock enrich: 1 triệu source profiles trong SQLite trên đĩa**,
-chỉ nhận input qua POST; không có API list. Xem [hướng dẫn enrich](README-enrich.md)
-để biết curl, SQL, YAML và cách triển khai. Stack hiện chỉ có Trino và enrich-mock,
+chỉ nhận input qua POST; không có API list. Xem [hướng dẫn enrich](README-enrich.md) để biết curl, SQL, YAML và cách triển khai,
+và [hướng dẫn cấu hình inline & SQL](huong-dan-cau-hinh-inline.md) để tạo catalog
+trực tiếp từ SQL qua `rest-api.mapping-yaml` (khi bật `catalog.management=dynamic`)
+bên cạnh `rest-api.mapping-file`. Stack hiện chỉ có Trino và enrich-mock,
 dùng `compose.enrich.yaml`. Các cấu hình JSON Server/SQLite lớn và OpenAPI được giữ
 để tham chiếu và có thể khởi chạy riêng khi cần.
 

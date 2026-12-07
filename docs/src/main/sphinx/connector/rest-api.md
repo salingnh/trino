@@ -22,7 +22,8 @@ You can supply the YAML mapping either from a local file via
 `rest-api.mapping-file` or directly as an inline string via
 `rest-api.mapping-yaml` (configure exactly one of the two). With
 `catalog.management=dynamic`, you can register catalogs from SQL without
-restarting Trino or distributing YAML files to worker nodes:
+restarting Trino or distributing YAML files to worker nodes (to update an
+inline mapping, run `DROP CATALOG` followed by `CREATE CATALOG`):
 
 ```sql
 CREATE CATALOG my_rest USING rest_api
@@ -58,7 +59,9 @@ occupy whole JSON values without surrounding quotes. Values are JSON encoded,
 preserving types and escaping strings. Each placeholder binds a single value per
 request, and finite SQL `IN` filters repeat the request sequentially for each
 matching value. Only JSON responses are supported, and array vs. object response
-shape is inferred automatically at `response.rows` (default `/data`). The
+shape is inferred automatically at `response.rows` (default `/data`); object
+responses are supported only with `single_request` (paged responses must return
+arrays). The
 removed `body`, `bodyParameters`, `bodyTemplateParameters.mode`,
 `bodyTemplateDelimiters`, `response.format`, and `response.shape` YAML fields
 are rejected at catalog startup.
