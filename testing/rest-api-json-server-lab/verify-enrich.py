@@ -76,7 +76,7 @@ def main():
     expect("sql_last", query(args.trino, f"SELECT actor_username FROM rest.default.extract_source WHERE url = '{LAST}'"), [["user1000000"]])
     before = fetch_json(args.mock + "/stats")["postRequests"]
     expect("sql_array", query(args.trino, f"SELECT url FROM rest.default.extract_source WHERE url IN ('{FIRST}', '{LAST}') ORDER BY url"), [[FIRST], [LAST]])
-    expect("sql_array_one_request", fetch_json(args.mock + "/stats")["postRequests"] - before, 1)
+    expect("sql_in_two_requests", fetch_json(args.mock + "/stats")["postRequests"] - before, 2)
     expect("sql_unknown", query(args.trino, "SELECT actor_id FROM rest.default.extract_source WHERE url = 'https://facebook.com/not-found'"), [])
     expect("sql_join", query(args.trino, f"SELECT e.actor_username, v.label FROM rest.default.extract_source e JOIN (VALUES ('{FIRST}', 'first'), ('{LAST}', 'last')) v(url,label) ON e.url=v.url WHERE e.url IN ('{FIRST}', '{LAST}') ORDER BY v.label"),
            [["user0000001", "first"], ["user1000000", "last"]])

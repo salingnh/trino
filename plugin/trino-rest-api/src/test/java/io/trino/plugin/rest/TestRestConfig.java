@@ -32,14 +32,14 @@ final class TestRestConfig
     @Test
     void defaults()
     {
-        assertRecordedDefaults(recordDefaults(RestConfig.class).setBearerToken(null).setBaseUri(null).setMappingFile(null));
+        assertRecordedDefaults(recordDefaults(RestConfig.class).setBearerToken(null).setBaseUri(null).setMappingFile(null).setMappingYaml(null));
     }
 
     @Test
     void mappings()
     {
-        assertFullMapping(Map.of("rest-api.bearer-token", "token", "rest-api.base-uri", "https://example.org", "rest-api.mapping-file", "tables.yaml"),
-                new RestConfig().setBearerToken("token").setBaseUri(URI.create("https://example.org")).setMappingFile("tables.yaml"));
+        assertFullMapping(Map.of("rest-api.bearer-token", "token", "rest-api.base-uri", "https://example.org", "rest-api.mapping-file", "tables.yaml", "rest-api.mapping-yaml", "version: 1"),
+                new RestConfig().setBearerToken("token").setBaseUri(URI.create("https://example.org")).setMappingFile("tables.yaml").setMappingYaml("version: 1"));
     }
 
     @Test

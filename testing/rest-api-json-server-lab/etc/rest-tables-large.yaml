@@ -26,8 +26,6 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '2' -> ?id=2
         views: views               # WHERE views = 200 -> ?views=200
       response:
-        format: json               # JSON thông thường, được parse theo luồng.
-        shape: array               # Giá trị tại /data là MẢNG các record.
         rows: /data                # Chọn mảng data từ ROOT response.
       pagination:
         type: page                 # Dùng số trang, không dùng cursor/offset.
@@ -61,9 +59,7 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '4' -> ?id=4
         post_id: postId            # WHERE post_id = '2' -> ?postId=2
       response:
-        format: json
-        shape: array               # /data là mảng: mỗi phần tử -> một dòng SQL.
-        rows: /data
+        rows: /data                # /data là mảng: mỗi phần tử -> một dòng SQL.
       pagination:
         type: page
         pageParameter: _page
@@ -87,6 +83,4 @@ tables:                            # Tên bên dưới trở thành tên bảng 
       path: /profile
       mode: single_request         # Một request; không khai báo pagination/limit.
       response:
-        format: json
-        shape: object              # Object được chọn -> MỘT dòng SQL.
         rows: ''                   # Pointer rỗng chọn ROOT: {"name":"typicode"}.

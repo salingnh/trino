@@ -93,7 +93,7 @@ final class TestRestPostBinding
         var table = TestingRestReader.table(config, root);
         try (var runtime = new RestRuntime(config)) {
             String name = "x".repeat(9 * 1024 * 1024);
-            var handle = new RestHandle(table, Map.of(), Map.of("name", RestClient.JSON.getNodeFactory().textNode(name)));
+            var handle = new RestHandle(table, Map.of(), Map.of("name", List.of(RestClient.JSON.getNodeFactory().textNode(name))));
             byte[] body = RestReadSource.request(runtime, handle, 0, null, null).body();
             assertThat(RestClient.JSON.readTree(body).at("/filters/name").asText()).isEqualTo(name);
             assertThat(runtime.metrics().get("Requests")).isZero();

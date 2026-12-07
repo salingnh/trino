@@ -188,4 +188,145 @@ final class TestRestSchema
         ((ObjectNode) table.path("read")).put("method", "POST").put("path", "/customers/search").put("readOnly", true);
         assertThat(RestPlanParser.parse(new RestConfig().setBaseUri(URI.create("https://example.org")), root, spec).getFirst().columns()).extracting(RestColumn::name).containsExactly("id", "name", "country");
     }
+
+    @Test
+    void loadsInlineMappingYamlAndValidatesSourceOptions()
+            throws Exception
+    {
+        String inlineYaml =
+                """
+                version: 1
+                tables:
+                  orders:
+                    schema:
+                      source: inline
+                    columns:
+                      id: {type: bigint}
+                      name: {type: varchar}
+                    read:
+                      method: GET
+                      path: /orders
+                """;
+        var baseConfig = new RestConfig().setBaseUri(URI.create("https://example.org")).setMappingYaml(inlineYaml);
+        try (var client = new RestClient(baseConfig)) {
+            assertThat(RestSchema.load(baseConfig, client)).singleElement()
+                    .satisfies(table -> {
+                        assertThat(table.name()).isEqualTo("orders");
+                        assertThat(table.columns()).extracting(RestColumn::name).containsExactly("id", "name");
+                    });
+        }
+
+        var specification = RestClient.JSON.readTree(
+                """
+                {"openapi":"3.1.1","paths":{"/orders":{"get":{"operationId":"listOrders","responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}}}}}}}}}}}}}}
+                """);
+        Path schemaFile = directory.resolve("inline-schema.json");
+        RestClient.JSON.writeValue(schemaFile.toFile(), specification);
+        try (var api = new TestingRestApi()) {
+            api.server.createContext("/openapi.json", exchange -> {
+                try (exchange) {
+                    byte[] body = RestClient.JSON.writeValueAsBytes(specification);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            String remote = TestingRestReader.config(api).getBaseUri().resolve("/openapi.json").toString();
+            for (String location : List.of(schemaFile.toAbsolutePath().toString(), remote)) {
+                String openApiYaml =
+                        """
+                        version: 1
+                        openapi: %s
+                        tables:
+                          orders:
+                            schema:
+                              source: openapi
+                              operationId: listOrders
+                            read:
+                              method: GET
+                              path: /orders
+                        """.formatted(location);
+                var config = TestingRestReader.config(api).setMappingYaml(openApiYaml);
+                try (var client = new RestClient(config)) {
+                    assertThat(RestSchema.load(config, client).getFirst().columns()).extracting(RestColumn::type).containsExactly("bigint", "varchar");
+                }
+            }
+        }
+
+        String relativeOpenApiYaml =
+                """
+                version: 1
+                openapi: schema.json
+                tables:
+                  orders:
+                    schema:
+                      source: openapi
+                      operationId: listOrders
+                    read:
+                      method: GET
+                      path: /orders
+                """;
+        var relativeConfig = new RestConfig().setBaseUri(URI.create("https://example.org")).setMappingYaml(relativeOpenApiYaml);
+        try (var client = new RestClient(relativeConfig)) {
+            assertThatThrownBy(() -> RestSchema.load(relativeConfig, client))
+                    .hasMessageContaining("Relative openapi file path requires rest-api.mapping-file");
+        }
+
+        Path mappingFile = directory.resolve("tables.yaml");
+        Files.writeString(mappingFile, inlineYaml);
+        var bothConfig = new RestConfig()
+                .setBaseUri(URI.create("https://example.org"))
+                .setMappingFile(mappingFile.toString())
+                .setMappingYaml(inlineYaml);
+        try (var client = new RestClient(bothConfig)) {
+            assertThatThrownBy(() -> RestSchema.load(bothConfig, client))
+                    .hasMessageContaining("Configure only one");
+        }
+
+        for (String emptyYaml : List.of("", "   ", "# comment only\n")) {
+            var emptyConfig = new RestConfig().setBaseUri(URI.create("https://example.org")).setMappingYaml(emptyYaml);
+            try (var client = new RestClient(emptyConfig)) {
+                assertThatThrownBy(() -> RestSchema.load(emptyConfig, client))
+                        .hasMessageContaining("requires a YAML");
+            }
+        }
+
+        var duplicateConfig = new RestConfig()
+                .setBaseUri(URI.create("https://example.org"))
+                .setMappingYaml("version: 1\nversion: 1\ntables: {}\n");
+        try (var client = new RestClient(duplicateConfig)) {
+            assertThatThrownBy(() -> RestSchema.load(duplicateConfig, client))
+                    .hasMessageContaining("Cannot load REST metadata");
+        }
+    }
+
+    @Test
+    void infersObjectResponseShapeFromOpenApi()
+            throws Exception
+    {
+        var spec = RestClient.JSON.readTree(
+                """
+                {"openapi":"3.1.1","paths":{"/info":{"get":{"operationId":"getInfo","responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}}}}}}}}}}}
+                """);
+        var single = TestingRestReader.definition();
+        var singleTable = (ObjectNode) single.path("tables").path("orders");
+        singleTable.remove("columns");
+        singleTable.putObject("schema").put("source", "openapi").put("operationId", "getInfo");
+        var singleRead = (ObjectNode) singleTable.path("read");
+        singleRead.remove("pagination");
+        singleRead.put("path", "/info").put("mode", "single_request");
+        singleRead.putObject("response").put("rows", "");
+        assertThat(RestPlanParser.parse(new RestConfig().setBaseUri(URI.create("https://example.org")), single, spec).getFirst().columns())
+                .extracting(RestColumn::type)
+                .containsExactly("bigint", "varchar");
+
+        var paged = TestingRestReader.definition();
+        var pagedTable = (ObjectNode) paged.path("tables").path("orders");
+        pagedTable.remove("columns");
+        pagedTable.putObject("schema").put("source", "openapi").put("operationId", "getInfo");
+        var pagedRead = (ObjectNode) pagedTable.path("read");
+        pagedRead.put("path", "/info");
+        pagedRead.putObject("response").put("rows", "");
+        assertThatThrownBy(() -> RestPlanParser.parse(new RestConfig().setBaseUri(URI.create("https://example.org")), paged, spec))
+                .hasMessageContaining("Paged responses must contain arrays");
+    }
 }

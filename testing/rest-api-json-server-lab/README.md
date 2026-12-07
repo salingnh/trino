@@ -3,8 +3,10 @@
 Stack độc lập đặt tại `testing/rest-api-json-server-lab` (mặc định bind
 `127.0.0.1`, có thể đổi qua `BIND_ADDRESS` trong `.env`).
 Lab mặc định dùng **mock enrich: 1 triệu source profiles trong SQLite trên đĩa**,
-chỉ nhận input qua POST; không có API list. Xem [hướng dẫn enrich](README-enrich.md)
-để biết curl, SQL, YAML và cách triển khai. Stack hiện chỉ có Trino và enrich-mock,
+chỉ nhận input qua POST; không có API list. Xem [hướng dẫn enrich](README-enrich.md) để biết curl, SQL, YAML và cách triển khai,
+và [hướng dẫn cấu hình inline & SQL](huong-dan-cau-hinh-inline.md) để tạo catalog
+trực tiếp từ SQL qua `rest-api.mapping-yaml` (khi bật `catalog.management=dynamic`)
+bên cạnh `rest-api.mapping-file`. Stack hiện chỉ có Trino và enrich-mock,
 dùng `compose.enrich.yaml`. Các cấu hình JSON Server/SQLite lớn và OpenAPI được giữ
 để tham chiếu và có thể khởi chạy riêng khi cần.
 
@@ -215,7 +217,7 @@ ví dụ và chú thích từng dòng để giải thích YAML.
 
 Catalog `openapi`, schema `default`, dùng `etc/catalog/openapi.properties` và
 `etc/rest-openapi.yaml`. Không có `columns` trong YAML của catalog này. Tên cột và
-kiểu SQL suy ra từ schema response của operationId tương ứng. Endpoint, shape/rows,
+kiểu SQL suy ra từ schema response của operationId tương ứng. Endpoint, `rows`,
 filter binding và quy tắc phân trang vẫn khai báo trong YAML.
 
 Nguồn schema khai báo trong `etc/rest-openapi.yaml`:
@@ -263,8 +265,8 @@ docker compose build --build-arg MOCK_BASE_IMAGE=trino-rest-api-openapi-mock:bef
 `verify-openapi.py` đối chiếu checksum tài liệu, DESCRIBE các kiểu scalar, row,
 array, date/time; kiểm tra phân trang, filter, JOIN và catalog lớn hiện có.
 Bảng POST được kiểm tra cả quét nhiều trang, binding kiểu number/boolean,
-SQL IN thành JSON array và JOIN. `etc/rest-openapi.yaml` có sẵn ví dụ;
-template dùng `bodyTemplateDelimiters: ["{{", "}}"]`, có thể đổi cặp dấu nếu cần.
+SQL IN thành các request lặp lại và JOIN. `etc/rest-openapi.yaml` có sẵn ví dụ;
+template dùng dấu bọc cố định `{{` và `}}`.
 Không cần build lại Java plugin khi chỉ sửa chú thích, mock hoặc mapping.
 
 Với dataset nhỏ:

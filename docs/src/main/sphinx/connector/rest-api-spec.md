@@ -1,7 +1,6 @@
 # Đặc tả REST API connector và YAML v1
 
-Cập nhật ngày 05/12/2026 cho checkout `485-SNAPSHOT`, nhánh
-`Feat/rest-api-connector`, nền `internal/production`.
+Cập nhật ngày 07/12/2026 cho checkout `485-SNAPSHOT`, nền `internal/production`.
 
 ## Các nhóm cấu hình chính
 
@@ -34,8 +33,8 @@ FROM rest.default.extract_source
 WHERE url IN ('https://facebook.com/user0000001', 'https://facebook.com/user1000000');
 ```
 
-SQL trên gửi một POST với `sources` là array hai URL. YAML dùng `bodyTemplate`,
-binding `sources` lấy cột `url`, `mode: values`, `required: true`; response đọc
+SQL trên lần lượt gửi hai request POST (mỗi URL một request) với `"sources": [{{sources}}]`.
+YAML dùng `bodyTemplate`, binding `sources` lấy cột `url`, `required: true`; response đọc
 array tại `/result`. Không có input thì báo lỗi trước HTTP. Các cột infer từ
 OpenAPI operation `extractSources`. Actor ID là varchar, is_social là boolean.
 
@@ -107,17 +106,17 @@ Bản YAML đầy đủ bên dưới khai báo mọi pointer để dễ theo dõ
 `end.type: total_pages`, luôn cần chỉ rõ field chứa tổng số trang: `/pages`,
 `/total_pages` hay đường dẫn khác tùy API.
 
-### shape: array hay shape: object?
+### Array hay object?
 
-`shape` mô tả **giá trị tại vị trí rows**, không nhất thiết là root response.
+Connector **tự suy diễn** giá trị tại `rows` là array hay object từ schema
+OpenAPI (khi `source: openapi`) và từ dữ liệu JSON trả về; không cần khai báo
+`format` hay `shape` trong `response`.
 
 **Array: mỗi object trong mảng thành một dòng SQL.** Với JSON comments phía
 trên, dùng:
 
 ```yaml
 response:
-  format: json
-  shape: array
   rows: /data
 ```
 
@@ -135,13 +134,11 @@ read:
   path: /profile
   mode: single_request
   response:
-    format: json
-    shape: object
     rows: ''         # Chuỗi rỗng chọn ngay root response.
 ```
 
-Nếu response là mảng ngay root, ví dụ `[{"id":"1"},{"id":"2"}]`, dùng
-`shape: array` và `rows: ''`. Object response chỉ dùng với `single_request`.
+Nếu response là mảng ngay root, ví dụ `[{"id":"1"},{"id":"2"}]`, cũng chỉ cần
+`rows: ''`. Object response chỉ dùng với `single_request`.
 
 ## Request lấy tham số từ câu SQL như thế nào?
 
@@ -240,8 +237,6 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '2' -> ?id=2
         views: views               # WHERE views = 200 -> ?views=200
       response:
-        format: json               # JSON thông thường, được parse theo luồng.
-        shape: array               # Giá trị tại /data là MẢNG các record.
         rows: /data                # Chọn mảng data từ ROOT response.
       pagination:
         type: page                 # Dùng số trang, không dùng cursor/offset.
@@ -275,9 +270,7 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '4' -> ?id=4
         post_id: postId            # WHERE post_id = '2' -> ?postId=2
       response:
-        format: json
-        shape: array               # /data là mảng: mỗi phần tử -> một dòng SQL.
-        rows: /data
+        rows: /data                # /data là mảng: mỗi phần tử -> một dòng SQL.
       pagination:
         type: page
         pageParameter: _page
@@ -301,8 +294,6 @@ tables:                            # Tên bên dưới trở thành tên bảng 
       path: /profile
       mode: single_request         # Một request; không khai báo pagination/limit.
       response:
-        format: json
-        shape: object              # Object được chọn -> MỘT dòng SQL.
         rows: ''                   # Pointer rỗng chọn ROOT: {"name":"typicode"}.
 ```
 
@@ -345,8 +336,6 @@ tables:
       path: /customers
       mode: paged
       response:
-        format: json
-        shape: array
         rows: /data
       pagination:
         type: page
@@ -375,7 +364,7 @@ response 200 rồi tìm schema từng phần tử tại `data[]`.
 | `ordered_at: string, format: date-time` | `timestamp(3) with time zone` |
 
 **Infer schema không đồng nghĩa tự đoán phân trang.** Endpoint/method,
-rows/shape, filter binding và quy tắc phân trang vẫn khai báo trong YAML.
+`response.rows`, filter binding và quy tắc phân trang vẫn khai báo trong YAML.
 Schema được nạp lúc tạo catalog; sửa schema cần nạp lại catalog/restart Trino.
 
 ```sql
@@ -423,8 +412,42 @@ rest-api.mapping-file=/etc/trino/rest/tables.yaml
 | Thuộc tính | Ý nghĩa |
 | --- | --- |
 | `rest-api.base-uri` | Origin và prefix chung; `/orders` với base `/v1/` thành `/v1/orders` |
-| `rest-api.mapping-file` | File YAML v1, bắt buộc |
+| `rest-api.mapping-file` | Đường dẫn file YAML v1 trên node; dùng một trong hai với `rest-api.mapping-yaml` |
+| `rest-api.mapping-yaml` | Nội dung YAML v1 truyền trực tiếp qua cấu hình hoặc SQL `CREATE CATALOG`; không cần đặt file lên worker |
 | `rest-api.bearer-token` | Token API, không gồm tiền tố `Bearer`; bỏ trống thì không gửi auth; giá trị được che trong log cấu hình |
+
+### Tạo catalog động bằng SQL (`rest-api.mapping-yaml`)
+
+Khi Trino bật `catalog.management=dynamic`, có thể truyền trực tiếp nội dung
+YAML qua `CREATE CATALOG` mà không cần restart Trino hay copy file YAML lên các
+worker:
+
+```sql
+CREATE CATALOG my_rest USING rest_api
+WITH (
+  "rest-api.base-uri" = 'https://api.example.com/v1/',
+  "rest-api.mapping-yaml" = 'version: 1
+tables:
+  orders:
+    schema:
+      source: inline
+    columns:
+      id: {type: bigint}
+      name: {type: varchar}
+    read:
+      method: GET
+      path: /orders'
+);
+```
+
+- Chỉ chọn đúng một trong hai thuộc tính: `rest-api.mapping-file` hoặc
+  `rest-api.mapping-yaml`. Nếu đặt cả hai hoặc bỏ trống cả hai sẽ báo lỗi.
+- Khi dùng `rest-api.mapping-yaml`, trường `openapi` (nếu có) phải là URL
+  HTTP/HTTPS hoặc đường dẫn tuyệt đối có mặt trên mọi node; không hỗ trợ đường
+  dẫn tương đối. Nếu nội dung YAML có dấu nháy đơn `'`, escape thành `''` trong
+  chuỗi SQL.
+- Để cập nhật YAML sau khi tạo, chạy `DROP CATALOG my_rest;` rồi `CREATE CATALOG`
+  lại với nội dung mới.
 
 ### Auth chỉ cần một tham số Bearer token
 
@@ -446,10 +469,16 @@ Ba cấu hình cũ `rest-api.authorization`, `rest-api.api-key-header`,
 chuyển sang `rest-api.bearer-token`. Connector chỉ hỗ trợ Bearer token hoặc không auth.
 
 Mọi request dữ liệu và next URL phải cùng origin với base URI. Không tự follow
-redirect. Schema remote được lấy lúc tạo catalog; file cấu hình/schema có giới hạn
-16 MiB; fetch schema HTTP/HTTPS dùng ngân sách http ở gốc YAML và không gửi credential
-API sang URL schema. Các node phải nạp cùng YAML, plugin, base URI và credential API. Handle mang
-fingerprint cấu hình; worker từ chối handle không khớp.
+redirect. Schema remote được lấy lúc tạo catalog; các file đọc từ đĩa
+(`rest-api.mapping-file` hoặc `openapi` cục bộ) và OpenAPI tải qua HTTP/HTTPS có
+giới hạn 16 MiB (chuỗi `rest-api.mapping-yaml` không có trần kích thước riêng của
+connector); fetch schema HTTP/HTTPS dùng ngân sách `http` ở gốc YAML và không gửi
+credential API sang URL schema. Khi dùng `rest-api.mapping-file`, mọi node phải nạp
+cùng file YAML; khi dùng `catalog.management=dynamic` với `rest-api.mapping-yaml`,
+Trino phân phối cấu hình catalog qua coordinator mà không cần copy file YAML sang
+worker (vẫn cần cùng plugin, `base-uri`, credential API và file OpenAPI cục bộ nếu
+khai báo đường dẫn đĩa). Handle mang fingerprint cấu hình; worker từ chối handle
+không khớp.
 
 ## 3. Cấu hình HTTP
 
@@ -506,11 +535,10 @@ Swagger 2.0 và OpenAPI 3.0/3.1 được hỗ trợ.
 | `parameters` | Tham số path/query cố định, scalar; URL encode trước gửi |
 | `requiredParameters` | Danh sách tham số path/query phải có trước request |
 | `queryParameters` | Ánh xạ tên cột SQL sang tên query parameter |
-| `bodyTemplate` | Chuỗi JSON có placeholder, chỉ POST; là cách duy nhất khai báo request body |
+| `bodyTemplate` | Chuỗi JSON có placeholder `{{...}}`, chỉ POST; là cách duy nhất khai báo request body |
 | `bodyTemplateParameters` | Khai báo các placeholder, cột SQL và giá trị mặc định |
-| `bodyTemplateDelimiters` | Cặp dấu mở/đóng; mặc định `["{{", "}}"]` |
 | `mode` | `single_request` hoặc `paged`; mặc định paged khi có pagination, ngược lại single_request |
-| `response` | Định dạng và vị trí dòng; mặc định JSON, array, `/data` |
+| `response` | Vị trí dòng JSON qua `rows`; mặc định `/data` (tự suy diễn array hoặc object) |
 | `pagination` | Quy tắc trang; chỉ dùng với paged |
 | `limit` | Đọc hết hay giới hạn số trang có chủ đích |
 
@@ -550,39 +578,45 @@ YAML:
 read:
   method: POST
   path: /customers/search
-  bodyTemplateDelimiters: ["{{", "}}"] # Có thể bỏ dòng này: đây là mặc định.
   bodyTemplate: |
     {
       "tenant": "example",
       "filters": {
-        "groups": [{"ids": {{ids}}, "active": {{active}}}]
+        "groups": [{"ids": [{{id}}], "active": {{active}}}]
       }
     }
   bodyTemplateParameters:
-    ids:                           # Tên placeholder {{ids}}.
+    id:                            # Tên placeholder {{id}}.
       column: id                   # Lấy điều kiện từ cột SQL id.
-      mode: values                 # IN (1, 3) -> array [1, 3].
-      default: []                  # SELECT * gửi array rỗng.
+      default: null                # SELECT * gửi null.
     active:
       column: active
       default: null                # SELECT * gửi null.
-  response: {format: json, shape: array, rows: /data}
+  response: {rows: /data}
 ```
 
-Body được gửi:
+Body được gửi lần lượt cho hai request (`id = 1`, rồi `id = 3`):
 
 ```json
 {
   "tenant": "example",
-  "filters": {"groups": [{"ids": [1, 3], "active": true}]}
+  "filters": {"groups": [{"ids": [1], "active": true}]}
 }
 ```
 
-Có thể đặt placeholder bên trong array như `"sources": [{{url}}]` để gán một
-URL, hoặc thay cả array bằng `"sources": {{urls}}` với `mode: values` để nhận
-nhiều URL từ SQL IN. Không cần khai báo index hay đường dẫn binding.
+```json
+{
+  "tenant": "example",
+  "filters": {"groups": [{"ids": [3], "active": true}]}
+}
+```
 
-Khi không có WHERE, ví dụ trên dùng default `ids: []`, `active: null`. Mock quy
+Mỗi placeholder luôn thay đúng **một giá trị đơn** cho mỗi request (ví dụ đặt
+bên trong array `"sources": [{{url}}]`). Khi SQL dùng `IN (...)`, connector tự
+lặp lại request tuần tự cho từng giá trị thay vì tự đóng thành array. Không cần
+khai báo index hay đường dẫn binding.
+
+Khi không có WHERE, ví dụ trên dùng default `id: null`, `active: null`. Mock quy
 ước đó là không lọc; API khác có thể có quy ước khác. Để bắt buộc SQL cung cấp
 input, bỏ default và đặt `required: true`.
 
@@ -594,8 +628,8 @@ sau khi đọc YAML.
 Placeholder phải chiếm **toàn bộ một giá trị JSON**, không bọc trong dấu nháy.
 Ví dụ `"name": {{name}}` đúng; `"name": "{{name}}"` và
 `"name": "prefix-{{name}}"` bị từ chối. Connector tự JSON encode chuỗi, thêm
-nháy và escape ký tự cần thiết. Số và boolean giữ nguyên kiểu, array không bị
-biến thành string. Chuỗi chứa dấu nháy, xuống dòng hoặc cả `{{...}}` từ dữ liệu
+nháy và escape ký tự cần thiết. Số và boolean giữ nguyên kiểu; giá trị `default`
+dạng object hoặc array cũng giữ nguyên cấu trúc JSON thay vì biến thành string. Chuỗi chứa dấu nháy, xuống dòng hoặc cả `{{...}}` từ dữ liệu
 SQL được xem là dữ liệu, không bị thay thế lần thứ hai. Không có vòng lặp,
 biểu thức hoặc thực thi code trong template.
 
@@ -607,7 +641,6 @@ ngắn `name: name`, hoặc object:
 | Trường | Mặc định | Ý nghĩa |
 | --- | --- | --- |
 | `column` | Không có | Cột SQL để lấy điều kiện; nếu bỏ thì phải có `default` |
-| `mode` | `scalar` | `scalar`: một giá trị từ điều kiện bằng; `values`: array từ điều kiện bằng hoặc IN hữu hạn |
 | `default` | Không có | Giá trị JSON khi không có binding; có thể là string, number, boolean, object, array hoặc null |
 | `required` | `true` nếu không có default, ngược lại `false` | Thiếu giá trị thì lỗi trước HTTP; false và không có default thì render null |
 
@@ -618,32 +651,26 @@ chữ, số, dấu gạch dưới và không bắt đầu bằng số. Một pla
 ở nhiều vị trí. JSON sai, key trùng hoặc binding đè lên trường phân trang bị
 phát hiện khi nạp catalog. JSON gửi đi có thể được chuẩn hóa khoảng trắng.
 
-### Đổi dấu bọc
+### Dấu bọc placeholder
 
-Khi JSON mẫu có sẵn chuỗi `{{...}}` dành cho hệ thống khác, chọn cặp dấu riêng:
-
-```yaml
-bodyTemplateDelimiters: ["<<", ">>"]
-bodyTemplate: |
-  {"name": <<name>>, "external_template": "{{other_system}}"}
-bodyTemplateParameters:
-  name: name
-```
-
-Dấu mở và dấu đóng phải là hai chuỗi khác nhau, không rỗng, không chứa khoảng
-trắng, dấu nháy kép hoặc dấu gạch chéo ngược. Connector tìm đúng chuỗi dấu bọc,
-không coi chúng là regex. Mặc định không cần khai báo gì thêm để dùng `{{name}}`.
-Template chỉ áp dụng cho body, chưa áp dụng cho path, query hay header.
+Placeholder trong `bodyTemplate` luôn dùng cặp dấu cố định `{{` và `}}` (ví dụ
+`{{id}}`). Tùy chọn `bodyTemplateDelimiters` đã bị loại bỏ và bị từ chối khi
+nạp catalog. Template chỉ áp dụng cho body, chưa áp dụng cho path, query hay
+header.
 
 ### Điều kiện SQL nào được bind?
 
-`queryParameters` và body `mode: scalar` chỉ bind điều kiện bằng một giá trị
-scalar khác NULL. Body `mode: values` bind tập giá trị hữu hạn từ `IN` hoặc
-điều kiện bằng, thành JSON array; thứ tự phần tử không phải hợp đồng. Các điều
-kiện khoảng, IS NULL, biểu thức không thể chuyển thành tập giá trị và giá trị
-cấu trúc không được bind. Trino vẫn lọc lại các điều kiện đó trên response API;
-nếu tham số bắt buộc không bind được thì query thất bại trước HTTP. Chọn default
-phù hợp với quy ước API nếu cần hỗ trợ SELECT không có WHERE.
+`queryParameters` chỉ bind điều kiện bằng một giá trị scalar khác NULL. Body
+`bodyTemplateParameters` bind tập giá trị hữu hạn từ điều kiện bằng hoặc `IN`
+(mỗi giá trị chạy một request tuần tự theo template); trường `mode` cũ đã bị
+loại bỏ và bị từ chối khi nạp catalog. Nhiều placeholder cùng bind vào một cột SQL
+nhận cùng một giá trị trong mỗi request; khi `IN (...)` xuất hiện trên nhiều cột
+SQL khác nhau, connector chạy tuần tự qua tích Đề-các (Cartesian product) các giá
+trị đó và reset phân trang cho từng tổ hợp. Các điều kiện khoảng, IS NULL, biểu thức
+không thể chuyển thành tập giá trị và giá trị cấu trúc không được bind. Trino
+vẫn lọc lại các điều kiện đó trên response API; nếu tham số bắt buộc không bind
+được thì query thất bại trước HTTP. Chọn default phù hợp với quy ước API nếu cần
+hỗ trợ SELECT không có WHERE.
 
 Query parameter dùng chuỗi URL. Body dùng JSON đúng kiểu như phần trên. Sau khi
 thay placeholder trong template, connector mới thêm tham số phân trang. Retry
@@ -685,8 +712,8 @@ hoặc total_pages; total_pages chỉ page và cần `end.pointer`.
 
 GET next_url dùng URL tiếp theo từ body/header/Link; không hỗ trợ POST next_url.
 Header next cần name; Link header cần name và rel. Next URL phải cùng origin;
-URL tương đối được resolve từ response hiện tại. NDJSON chỉ lấy metadata phân
-trang từ header, không dùng total_pages ở body.
+URL tương đối được resolve từ response hiện tại. Connector chỉ hỗ trợ JSON;
+`response.format` và `response.shape` đã bị loại bỏ và bị từ chối khi nạp catalog.
 
 `limit` mặc định `{mode: all}` khi paged. Đọc N trang dùng `{mode: pages, count: N}`.
 Giới hạn này chủ đích kết thúc scan. Connector không có trần số trang riêng.
@@ -747,7 +774,7 @@ tables:
       method: GET
       path: /inventory
       mode: single_request
-      response: {format: json, shape: array, rows: ''}
+      response: {rows: ''}
 ```
 
 ```sql
@@ -789,12 +816,19 @@ thông tin quan sát, không phải cấu hình quota hoặc giới hạn dữ l
 
 ## 8. Migration và nghiệm thu
 
-YAML cũ chứa apis, recovery, rateLimit, parallelism, write hoặc writeExecution bị
+YAML cũ chứa `apis`, `recovery`, `rateLimit`, `parallelism`, `write` hoặc `writeExecution` bị
 từ chối. Các thuộc tính catalog `rest-api.control-*` đã defunct và làm startup lỗi.
-Đặt method/path trực tiếp trong read; thay retry cũ bằng http.timeout/maxRetries;
-xóa scope partition trong limit. Xóa `resources`, `read.safety` và các thuộc tính
+Đặt `method`/`path` trực tiếp trong `read`; thay retry cũ bằng `http.timeout`/`http.maxRetries`;
+xóa scope partition trong `limit`. Xóa `resources`, `read.safety` và các thuộc tính
 `rest-api.max-pages`, `rest-api.max-response-bytes`. Chuyển `rest-api.spec-location`
-sang trường `openapi` ở gốc YAML. Mapping vẫn version 1 vì connector chưa phát hành.
+sang trường `openapi` ở gốc YAML, và chuyển `rest-api.authorization`, `rest-api.api-key-header`,
+`rest-api.api-key` sang `rest-api.bearer-token`. Có thể truyền nội dung YAML trực tiếp qua
+`rest-api.mapping-yaml` (hoặc giữ `rest-api.mapping-file`). Các trường YAML đã bỏ và bị từ chối
+khi nạp catalog gồm: `body`, `bodyParameters` (chuyển sang `bodyTemplate` và
+`bodyTemplateParameters`), `bodyTemplateDelimiters` (luôn dùng `{{` và `}}`),
+`bodyTemplateParameters.<name>.mode` (placeholder luôn bind đơn giá trị và tự lặp request tuần tự
+khi SQL dùng `IN`), `response.format` và `response.shape` (chỉ hỗ trợ JSON, connector tự suy
+diễn array/object tại `response.rows`). Mapping vẫn giữ `version: 1` vì connector chưa phát hành.
 Dừng query cũ trước khi thay handle/plugin; dữ liệu NFS cũ do vận hành đối soát và dọn.
 
 Nghiệm thu: GET/POST đúng payload, retry giữ body, deadline gồm body/backoff,

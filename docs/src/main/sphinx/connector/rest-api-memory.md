@@ -1,6 +1,6 @@
 # Bộ nhớ và vận hành REST API connector với Trino
 
-Cập nhật 02/12/2026, checkout 485-SNAPSHOT. Mỗi scan chỉ một split/worker; không có
+Cập nhật 07/12/2026, checkout 485-SNAPSHOT. Mỗi scan chỉ một split/worker; không có
 NFS, caching, rate limit hoặc phục hồi worker. Workload dùng retry-policy=NONE.
 HTTP retry trong worker không phải task/query retry của engine.
 
@@ -142,7 +142,7 @@ checkpoint để worker khác tiếp tục và không hỗ trợ TASK/QUERY retr
 
 ## 7. Quy trình triển khai
 
-1. Cài cùng plugin, YAML và credential trên mọi node; nguồn OpenAPI nằm trong YAML.
+1. Cài cùng plugin và credential trên mọi node; với `rest-api.mapping-file` cần copy cùng file YAML lên mọi node (còn `rest-api.mapping-yaml` với `catalog.management=dynamic` không cần copy file YAML sang worker); nguồn OpenAPI nằm trong YAML (nếu trỏ file cục bộ thì file đó phải có mặt trên mọi node).
 2. Đặt retry-policy=NONE; cấu hình heap/headroom và giới hạn query theo từng node.
 3. Chọn page size và timeout phù hợp payload.
 4. Thử GET/POST, pagination, query lặp, 429, timeout, JSON lỗi và cancel.

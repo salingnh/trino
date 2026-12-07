@@ -49,7 +49,6 @@ final class TestRestBody
         parameters.put("active", "active");
         parameters.putObject("tenant").put("default", "example");
         var table = TestingRestReader.table(config, root);
-        assertThat(table.plan().read().path("bodyTemplateDelimiters")).isEqualTo(json("[\"{{\",\"}}\"]"));
         String text = "Tiếng Việt \"quoted\" \\ newline\n {{id}} ],\"injected\":true";
         Map<String, JsonNode> values = Map.of("id", json("42"), "name", RestClient.JSON.getNodeFactory().textNode(text), "active", json("true"));
         var body = table.plan().body().build(values);
@@ -61,49 +60,61 @@ final class TestRestBody
     }
 
     @Test
-    void customDelimitersAreLiteralAndDoNotReplaceOtherSyntax()
+    void rejectsRemovedBodyTemplateDelimiters()
             throws Exception
     {
-        var root = definition();
-        var read = read(root);
-        read.put("bodyTemplate", "{\"id\":$[ id ]$,\"literal\":\"{{other_system}}\"}");
-        read.putArray("bodyTemplateDelimiters").add("$[").add("]$");
-        read.putObject("bodyTemplateParameters").put("id", "id");
-        var body = TestingRestReader.table(config, root).plan().body().build(Map.of("id", json("42")));
-        assertThat(body).isEqualTo(json("{\"id\":42,\"literal\":\"{{other_system}}\"}"));
+        for (boolean withTemplate : List.of(false, true)) {
+            var root = definition();
+            var read = read(root);
+            if (withTemplate) {
+                read.put("bodyTemplate", "{\"id\":<<id>>}").putObject("bodyTemplateParameters").put("id", "id");
+            }
+            read.putArray("bodyTemplateDelimiters").add("<<").add(">>");
+            assertThatThrownBy(() -> TestingRestReader.table(config, root))
+                    .hasMessageContaining("bodyTemplateDelimiters has been removed");
+        }
     }
 
     @Test
-    void templateBindsNestedArrayItemsAndSqlInValues()
+    void templateExpandsSqlInValuesIntoSeparateRequests()
             throws Exception
     {
         var root = definition();
         var read = read(root);
-        read.put("bodyTemplate", "{\"filters\":{\"groups\":[{\"ids\":{{ids}},\"active\":{{active}}}]}}");
+        read.put("bodyTemplate", "{\"filters\":{\"groups\":[{\"ids\":[{{id}}],\"active\":{{active}}}]}}");
         var bindings = read.putObject("bodyTemplateParameters");
-        bindings.putObject("ids").put("column", "id").put("mode", "values").put("required", true);
+        bindings.putObject("id").put("column", "id").put("required", true);
         bindings.put("active", "active");
         var table = TestingRestReader.table(config, root);
         var handle = filtered(table);
-        var body = table.plan().body().build(handle.bodyNodes());
-        assertThat(body.at("/filters/groups/0/ids").toString()).isEqualTo("[42,99]");
-        assertThat(body.at("/filters/groups/0/active").booleanValue()).isTrue();
-        assertThat(table.plan().read().path("bodyTemplate").asText()).contains("{{ids}}");
+        var rendered = table.plan().body().expand(handle.bodyNodes()).stream()
+                .map(table.plan().body()::build)
+                .toList();
+        assertThat(rendered).hasSize(2);
+        assertThat(rendered.stream().map(node -> node.at("/filters/groups/0/ids").toString())).containsExactly("[42]", "[99]");
+        assertThat(rendered).allSatisfy(node -> assertThat(node.at("/filters/groups/0/active").booleanValue()).isTrue());
+        assertThat(table.plan().read().path("bodyTemplate").asText()).contains("[{{id}}]");
     }
 
     @Test
-    void templateBindsSqlInValuesAndSupportsOptionalNull()
+    void templateExpandsSqlInValuesAndSupportsOptionalNull()
             throws Exception
     {
         var root = definition();
         var read = read(root);
-        read.put("bodyTemplate", "{\"sources\":{{ids}},\"active\":{{enabled}},\"name\":{{name}}}");
+        read.put("bodyTemplate", "{\"sources\":[{{id}}],\"active\":{{enabled}},\"name\":{{name}}}");
         var bindings = read.putObject("bodyTemplateParameters");
-        bindings.putObject("ids").put("column", "id").put("mode", "values");
+        bindings.put("id", "id");
         bindings.put("enabled", "active");
         bindings.putObject("name").put("column", "name").put("required", false);
         var table = TestingRestReader.table(config, root);
-        assertThat(table.plan().body().build(filtered(table).bodyNodes())).isEqualTo(json("{\"sources\":[42,99],\"active\":true,\"name\":null}"));
+        List<JsonNode> rendered = table.plan().body().expand(filtered(table).bodyNodes()).stream()
+                .map(table.plan().body()::build)
+                .map(JsonNode.class::cast)
+                .toList();
+        assertThat(rendered).containsExactly(
+                json("{\"sources\":[42],\"active\":true,\"name\":null}"),
+                json("{\"sources\":[99],\"active\":true,\"name\":null}"));
     }
 
     @Test
@@ -111,11 +122,18 @@ final class TestRestBody
             throws Exception
     {
         var table = TestingRestReader.table(config, definition());
-        var values = Map.of("id", json("42"), "active", json("true"), "ids", json("[1,3]"), "name", json("\"Tiếng Việt \\\"quoted\\\"\""), "optional", json("null"));
+        var values = Map.of(
+                "id", List.of(json("42"), json("99")),
+                "active", List.of(json("true")),
+                "name", List.of(json("\"Tiếng Việt \\\"quoted\\\"\"")),
+                "optional", List.of(json("null")));
         var handle = new RestHandle(table, Map.of(), values);
         String encoded = RestClient.JSON.writeValueAsString(handle);
         var wire = json(encoded).path("bodyValues");
-        values.keySet().forEach(key -> assertThat(wire.path(key).isTextual()).isTrue());
+        values.keySet().forEach(key -> {
+            assertThat(wire.path(key).isArray()).isTrue();
+            wire.path(key).forEach(element -> assertThat(element.isTextual()).isTrue());
+        });
         var decoded = RestClient.JSON.readValue(encoded, RestHandle.class);
         assertThat(decoded).isEqualTo(handle);
         assertThat(new RestTableRegistry(List.of(table)).resolve(decoded).bodyNodes()).isEqualTo(values);
@@ -143,21 +161,19 @@ final class TestRestBody
             read(root).put("bodyTemplate", template).putObject("bodyTemplateParameters").put("id", "id");
             assertThatThrownBy(() -> TestingRestReader.table(config, root)).isInstanceOf(IllegalArgumentException.class);
         }
-        for (String delimiters : List.of("[]", "[\"\",\"}}\"]", "[\"same\",\"same\"]", "[1,2]", "[\"{{ \",\"}}\"]")) {
-            var root = definition();
-            read(root).put("bodyTemplate", "{}").set("bodyTemplateDelimiters", json(delimiters));
-            assertThatThrownBy(() -> TestingRestReader.table(config, root)).isInstanceOf(IllegalArgumentException.class);
-        }
-        for (String parameters : List.of("{\"id\":{\"column\":\"missing\"}}", "{\"id\":{\"column\":\"id\",\"pointer\":\"/id\"}}", "{\"id\":{\"column\":\"id\",\"mode\":\"many\"}}")) {
+        for (String parameters : List.of("{\"id\":{\"column\":\"missing\"}}", "{\"id\":{\"column\":\"id\",\"pointer\":\"/id\"}}")) {
             var root = definition();
             read(root).put("bodyTemplate", "{\"id\":{{id}}}").set("bodyTemplateParameters", json(parameters));
             assertThatThrownBy(() -> TestingRestReader.table(config, root)).isInstanceOf(IllegalArgumentException.class);
         }
-        for (String option : List.of("bodyTemplateParameters", "bodyTemplateDelimiters")) {
+        for (String mode : List.of("values", "scalar")) {
             var root = definition();
-            read(root).putObject(option);
-            assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("require bodyTemplate");
+            read(root).put("bodyTemplate", "{\"id\":{{id}}}").set("bodyTemplateParameters", json("{\"id\":{\"column\":\"id\",\"mode\":\"" + mode + "\"}}"));
+            assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("bodyTemplateParameters.mode has been removed");
         }
+        var missingTemplate = definition();
+        read(missingTemplate).putObject("bodyTemplateParameters");
+        assertThatThrownBy(() -> TestingRestReader.table(config, missingTemplate)).hasMessageContaining("require bodyTemplate");
         var root = definition();
         read(root).put("bodyTemplate", "{}");
         read(root).put("method", "GET");
@@ -186,7 +202,7 @@ final class TestRestBody
         read.putObject("pagination").put("type", "cursor").put("pageSize", 5);
         read.put("bodyTemplate", "{\"groups\":[{\"id\":{{id}}}]}").putObject("bodyTemplateParameters").put("id", "id");
         var table = TestingRestReader.table(config, root);
-        var handle = new RestHandle(table, Map.of(), Map.of("id", json("42")));
+        var handle = new RestHandle(table, Map.of(), Map.of("id", List.of(json("42"))));
         try (var runtime = new RestRuntime(config)) {
             var first = RestReadSource.request(runtime, handle, 0, null, null);
             var same = RestReadSource.request(runtime, handle, 0, null, null);

@@ -109,8 +109,8 @@ final class RestMetadata
     {
         RestHandle table = registry.resolve((RestHandle) handle);
         Map<String, String> parameters = new LinkedHashMap<>(table.parameters());
-        Map<String, JsonNode> originalBody = table.bodyNodes();
-        Map<String, JsonNode> bodyValues = new LinkedHashMap<>(originalBody);
+        Map<String, List<JsonNode>> originalBody = table.bodyNodes();
+        Map<String, List<JsonNode>> bodyValues = new LinkedHashMap<>(originalBody);
         constraint.getSummary().getDomains().orElse(Map.of()).forEach((columnHandle, domain) -> {
             RestColumn column = (RestColumn) columnHandle;
             String parameter = table.table().queryParameters().get(column.name());
@@ -126,9 +126,9 @@ final class RestMetadata
             table.table().plan().body().bindings().stream()
                     .filter(binding -> column.name().equals(binding.column()))
                     .forEach(binding -> {
-                        JsonNode value = binding.bind(domain, types.fromSqlType(column.type()));
-                        if (value != null && !value.isNull()) {
-                            bodyValues.put(binding.key(), value);
+                        List<JsonNode> values = binding.bind(domain, types.fromSqlType(column.type()));
+                        if (!values.isEmpty()) {
+                            bodyValues.put(binding.key(), values);
                         }
                     });
         });

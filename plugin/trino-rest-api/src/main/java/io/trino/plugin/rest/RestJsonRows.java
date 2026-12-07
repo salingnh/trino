@@ -34,8 +34,7 @@ final class RestJsonRows
 {
     private final JsonParser parser;
     private final String rowsPointer;
-    private final boolean ndjson;
-    private final boolean object;
+    private final boolean allowObject;
     private final LongConsumer reservation;
     private final Set<String> pointers;
     private final Map<String, JsonNode> metadata = new HashMap<>();
@@ -43,22 +42,20 @@ final class RestJsonRows
     private boolean ended;
     private boolean sawRows;
     private boolean rootStarted;
-    private int ndjsonLine;
 
-    RestJsonRows(InputStream input, String rowsPointer, String format, String shape, Set<String> pointers)
+    RestJsonRows(InputStream input, String rowsPointer, boolean allowObject, Set<String> pointers)
     {
-        this(input, rowsPointer, format, shape, pointers, _ -> {});
+        this(input, rowsPointer, allowObject, pointers, _ -> {});
     }
 
-    RestJsonRows(InputStream input, String rowsPointer, String format, String shape, Set<String> pointers, LongConsumer reservation)
+    RestJsonRows(InputStream input, String rowsPointer, boolean allowObject, Set<String> pointers, LongConsumer reservation)
     {
         this.reservation = reservation;
         try {
             JsonFactory factory = JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
             parser = factory.createParser(input);
             this.rowsPointer = rowsPointer;
-            ndjson = format.equals("ndjson");
-            object = shape.equals("object");
+            this.allowObject = allowObject;
             this.pointers = Set.copyOf(pointers);
         }
         catch (IOException e) {
@@ -75,40 +72,28 @@ final class RestJsonRows
             JsonToken token;
             while ((token = parser.nextToken()) != null) {
                 String path = selected ? "" : parser.getParsingContext().pathAsPointer().toString();
-                if (ndjson) {
-                    if (token != JsonToken.START_OBJECT) {
-                        throw new IOException("NDJSON records must be objects");
-                    }
-                    int line = parser.currentTokenLocation().getLineNr();
-                    if (line <= ndjsonLine) {
-                        throw new IOException("NDJSON requires one object per line");
-                    }
-                    JsonNode value = record();
-                    if (parser.currentTokenLocation().getLineNr() != line) {
-                        throw new IOException("NDJSON object spans multiple lines");
-                    }
-                    ndjsonLine = line;
-                    return value;
-                }
                 if ((token.isStructStart() && parser.getParsingContext().getParent().inRoot()) || (token.isScalarValue() && parser.getParsingContext().inRoot())) {
                     if (rootStarted) {
                         throw new IOException("Multiple JSON response roots");
                     }
                     rootStarted = true;
                 }
-                if (!selected && !sawRows && path.equals(rowsPointer) && (token == JsonToken.START_ARRAY || token == JsonToken.START_OBJECT)) {
-                    sawRows = true;
-                    if (object) {
-                        if (token != JsonToken.START_OBJECT) {
-                            throw new IOException("Expected one response object");
+                if (!selected && !sawRows && path.equals(rowsPointer)) {
+                    if (token == JsonToken.START_OBJECT) {
+                        if (!allowObject) {
+                            throw new IOException("Paged responses must contain arrays");
                         }
+                        sawRows = true;
                         return record();
                     }
-                    if (token != JsonToken.START_ARRAY) {
-                        throw new IOException("REST rows pointer must select an array");
+                    if (token == JsonToken.START_ARRAY) {
+                        sawRows = true;
+                        selected = true;
+                        continue;
                     }
-                    selected = true;
-                    continue;
+                    if (token.isScalarValue()) {
+                        throw new IOException("REST rows pointer must select an array or object");
+                    }
                 }
                 if (selected) {
                     if (token == JsonToken.END_ARRAY) {
@@ -128,7 +113,7 @@ final class RestJsonRows
                 }
             }
             ended = true;
-            if (!ndjson && !sawRows) {
+            if (!sawRows) {
                 throw new IOException("REST row pointer was not found: " + rowsPointer);
             }
             return null;
