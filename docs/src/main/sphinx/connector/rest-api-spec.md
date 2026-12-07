@@ -423,8 +423,42 @@ rest-api.mapping-file=/etc/trino/rest/tables.yaml
 | Thuộc tính | Ý nghĩa |
 | --- | --- |
 | `rest-api.base-uri` | Origin và prefix chung; `/orders` với base `/v1/` thành `/v1/orders` |
-| `rest-api.mapping-file` | File YAML v1, bắt buộc |
+| `rest-api.mapping-file` | Đường dẫn file YAML v1 trên node; dùng một trong hai với `rest-api.mapping-yaml` |
+| `rest-api.mapping-yaml` | Nội dung YAML v1 truyền trực tiếp qua cấu hình hoặc SQL `CREATE CATALOG`; không cần đặt file lên worker |
 | `rest-api.bearer-token` | Token API, không gồm tiền tố `Bearer`; bỏ trống thì không gửi auth; giá trị được che trong log cấu hình |
+
+### Tạo catalog động bằng SQL (`rest-api.mapping-yaml`)
+
+Khi Trino bật `catalog.management=dynamic`, có thể truyền trực tiếp nội dung
+YAML qua `CREATE CATALOG` mà không cần restart Trino hay copy file YAML lên các
+worker:
+
+```sql
+CREATE CATALOG my_rest USING rest_api
+WITH (
+  "rest-api.base-uri" = 'https://api.example.com/v1/',
+  "rest-api.mapping-yaml" = 'version: 1
+tables:
+  orders:
+    schema:
+      source: inline
+    columns:
+      id: {type: bigint}
+      name: {type: varchar}
+    read:
+      method: GET
+      path: /orders'
+);
+```
+
+- Chỉ chọn đúng một trong hai thuộc tính: `rest-api.mapping-file` hoặc
+  `rest-api.mapping-yaml`. Nếu đặt cả hai hoặc bỏ trống cả hai sẽ báo lỗi.
+- Khi dùng `rest-api.mapping-yaml`, trường `openapi` (nếu có) phải là URL
+  HTTP/HTTPS hoặc đường dẫn tuyệt đối có mặt trên mọi node; không hỗ trợ đường
+  dẫn tương đối. Nếu nội dung YAML có dấu nháy đơn `'`, escape thành `''` trong
+  chuỗi SQL.
+- Để cập nhật YAML sau khi tạo, chạy `DROP CATALOG my_rest;` rồi `CREATE CATALOG`
+  lại với nội dung mới.
 
 ### Auth chỉ cần một tham số Bearer token
 

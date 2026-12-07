@@ -18,13 +18,39 @@ rest-api.base-uri=https://api.example.com/v1/
 rest-api.mapping-file=/etc/trino/rest/tables.yaml
 ```
 
+You can supply the YAML mapping either from a local file via
+`rest-api.mapping-file` or directly as an inline string via
+`rest-api.mapping-yaml` (configure exactly one of the two). With
+`catalog.management=dynamic`, you can register catalogs from SQL without
+restarting Trino or distributing YAML files to worker nodes:
+
+```sql
+CREATE CATALOG my_rest USING rest_api
+WITH (
+  "rest-api.base-uri" = 'https://api.example.com/v1/',
+  "rest-api.mapping-yaml" = 'version: 1
+tables:
+  orders:
+    schema:
+      source: inline
+    columns:
+      id: {type: bigint}
+      name: {type: varchar}
+    read:
+      method: GET
+      path: /orders'
+);
+```
+
 The YAML starts with `version: 1`, `http: {timeout: 60s, maxRetries: 2}` and
 `tables`. Read method, path and optional POST body are declared directly under
 `tables.<name>.read`. Schemas can be inferred from OpenAPI/Swagger responses or
 provided inline. Set the document file path or HTTP(S) URL in the root YAML field
-`openapi`. Relative paths resolve from the mapping file directory. There are no
-connector memory/response/record/page safety quotas, control ports or shared
-filesystem requirements. Trino memory accounting and monitoring remain active.
+`openapi`. Relative `openapi` paths require `rest-api.mapping-file` and resolve
+from the mapping file directory; with `rest-api.mapping-yaml`, use an HTTP(S)
+URL or an absolute path present on all nodes. There are no connector
+memory/response/record/page safety quotas, control ports or shared filesystem
+requirements. Trino memory accounting and monitoring remain active.
 
 POST bodies use a JSON string in `bodyTemplate` with named bindings in
 `bodyTemplateParameters`. Template delimiters default to `{{` and `}}`; override

@@ -37,11 +37,19 @@ public final class RestSchema
     public static List<RestTable> load(RestConfig config, RestClient client)
     {
         try {
-            if (config.getMappingFile() == null) {
-                throw new IllegalArgumentException("REST requires a YAML version: 1 mapping with GET/POST read operations");
+            if (config.getMappingFile() != null && config.getMappingYaml() != null) {
+                throw new IllegalArgumentException("Configure only one of rest-api.mapping-file or rest-api.mapping-yaml");
             }
-            Path mappingFile = Path.of(config.getMappingFile()).toAbsolutePath();
-            JsonNode mappings = YAML.readTree(metadataFile(mappingFile));
+            boolean hasFile = config.getMappingFile() != null && !config.getMappingFile().isBlank();
+            boolean hasYaml = config.getMappingYaml() != null && !config.getMappingYaml().isBlank();
+            if (!hasFile && !hasYaml) {
+                throw new IllegalArgumentException("REST requires a YAML version: 1 mapping via rest-api.mapping-file or rest-api.mapping-yaml");
+            }
+            Path mappingFile = hasFile ? Path.of(config.getMappingFile()).toAbsolutePath() : null;
+            JsonNode mappings = mappingFile != null ? YAML.readTree(metadataFile(mappingFile)) : YAML.readTree(config.getMappingYaml());
+            if (mappings == null || mappings.isMissingNode()) {
+                throw new IllegalArgumentException("REST requires a YAML version: 1 mapping via rest-api.mapping-file or rest-api.mapping-yaml");
+            }
             JsonNode specification = null;
             if (mappings.has("openapi")) {
                 if (!mappings.path("openapi").isTextual() || mappings.path("openapi").asText().isBlank()) {
@@ -55,7 +63,16 @@ public final class RestSchema
                     if (location.contains("://")) {
                         throw new IllegalArgumentException("OpenAPI URL must use HTTP or HTTPS");
                     }
-                    specification = YAML.readTree(metadataFile(mappingFile.getParent().resolve(location)));
+                    Path specPath = Path.of(location);
+                    if (mappingFile == null) {
+                        if (!specPath.isAbsolute()) {
+                            throw new IllegalArgumentException("Relative openapi file path requires rest-api.mapping-file; use an HTTP(S) URL or absolute path with rest-api.mapping-yaml");
+                        }
+                        specification = YAML.readTree(metadataFile(specPath));
+                    }
+                    else {
+                        specification = YAML.readTree(metadataFile(mappingFile.getParent().resolve(specPath)));
+                    }
                 }
                 String version = specification.path("openapi").asText(specification.path("swagger").asText());
                 if (!version.startsWith("3.0.") && !version.startsWith("3.1.") && !version.equals("2.0")) {

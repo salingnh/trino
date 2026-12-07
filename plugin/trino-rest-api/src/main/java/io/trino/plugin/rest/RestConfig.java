@@ -28,6 +28,7 @@ public class RestConfig
     private URI baseUri;
     private String bearerToken;
     private String mappingFile;
+    private String mappingYaml;
 
     @Pattern(regexp = "[-A-Za-z0-9._~+/]+=*", message = "must be a token without the Bearer prefix")
     public String getBearerToken()
@@ -68,6 +69,19 @@ public class RestConfig
     public RestConfig setMappingFile(String value)
     {
         mappingFile = value;
+        return this;
+    }
+
+    public String getMappingYaml()
+    {
+        return mappingYaml;
+    }
+
+    @Config("rest-api.mapping-yaml")
+    @ConfigDescription("Inline YAML containing table mappings and overrides")
+    public RestConfig setMappingYaml(String value)
+    {
+        mappingYaml = value;
         return this;
     }
 }
