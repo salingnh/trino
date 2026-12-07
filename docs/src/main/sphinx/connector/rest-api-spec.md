@@ -107,17 +107,17 @@ Bản YAML đầy đủ bên dưới khai báo mọi pointer để dễ theo dõ
 `end.type: total_pages`, luôn cần chỉ rõ field chứa tổng số trang: `/pages`,
 `/total_pages` hay đường dẫn khác tùy API.
 
-### shape: array hay shape: object?
+### Array hay object?
 
-`shape` mô tả **giá trị tại vị trí rows**, không nhất thiết là root response.
+Connector **tự suy diễn** giá trị tại `rows` là array hay object từ schema
+OpenAPI (khi `source: openapi`) và từ dữ liệu JSON trả về; không cần khai báo
+`format` hay `shape` trong `response`.
 
 **Array: mỗi object trong mảng thành một dòng SQL.** Với JSON comments phía
 trên, dùng:
 
 ```yaml
 response:
-  format: json
-  shape: array
   rows: /data
 ```
 
@@ -135,13 +135,11 @@ read:
   path: /profile
   mode: single_request
   response:
-    format: json
-    shape: object
     rows: ''         # Chuỗi rỗng chọn ngay root response.
 ```
 
-Nếu response là mảng ngay root, ví dụ `[{"id":"1"},{"id":"2"}]`, dùng
-`shape: array` và `rows: ''`. Object response chỉ dùng với `single_request`.
+Nếu response là mảng ngay root, ví dụ `[{"id":"1"},{"id":"2"}]`, cũng chỉ cần
+`rows: ''`. Object response chỉ dùng với `single_request`.
 
 ## Request lấy tham số từ câu SQL như thế nào?
 
@@ -240,8 +238,6 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '2' -> ?id=2
         views: views               # WHERE views = 200 -> ?views=200
       response:
-        format: json               # JSON thông thường, được parse theo luồng.
-        shape: array               # Giá trị tại /data là MẢNG các record.
         rows: /data                # Chọn mảng data từ ROOT response.
       pagination:
         type: page                 # Dùng số trang, không dùng cursor/offset.
@@ -275,9 +271,7 @@ tables:                            # Tên bên dưới trở thành tên bảng 
         id: id                     # WHERE id = '4' -> ?id=4
         post_id: postId            # WHERE post_id = '2' -> ?postId=2
       response:
-        format: json
-        shape: array               # /data là mảng: mỗi phần tử -> một dòng SQL.
-        rows: /data
+        rows: /data                # /data là mảng: mỗi phần tử -> một dòng SQL.
       pagination:
         type: page
         pageParameter: _page
@@ -301,8 +295,6 @@ tables:                            # Tên bên dưới trở thành tên bảng 
       path: /profile
       mode: single_request         # Một request; không khai báo pagination/limit.
       response:
-        format: json
-        shape: object              # Object được chọn -> MỘT dòng SQL.
         rows: ''                   # Pointer rỗng chọn ROOT: {"name":"typicode"}.
 ```
 
@@ -345,8 +337,6 @@ tables:
       path: /customers
       mode: paged
       response:
-        format: json
-        shape: array
         rows: /data
       pagination:
         type: page
@@ -375,7 +365,7 @@ response 200 rồi tìm schema từng phần tử tại `data[]`.
 | `ordered_at: string, format: date-time` | `timestamp(3) with time zone` |
 
 **Infer schema không đồng nghĩa tự đoán phân trang.** Endpoint/method,
-rows/shape, filter binding và quy tắc phân trang vẫn khai báo trong YAML.
+`response.rows`, filter binding và quy tắc phân trang vẫn khai báo trong YAML.
 Schema được nạp lúc tạo catalog; sửa schema cần nạp lại catalog/restart Trino.
 
 ```sql
@@ -540,11 +530,10 @@ Swagger 2.0 và OpenAPI 3.0/3.1 được hỗ trợ.
 | `parameters` | Tham số path/query cố định, scalar; URL encode trước gửi |
 | `requiredParameters` | Danh sách tham số path/query phải có trước request |
 | `queryParameters` | Ánh xạ tên cột SQL sang tên query parameter |
-| `bodyTemplate` | Chuỗi JSON có placeholder, chỉ POST; là cách duy nhất khai báo request body |
+| `bodyTemplate` | Chuỗi JSON có placeholder `{{...}}`, chỉ POST; là cách duy nhất khai báo request body |
 | `bodyTemplateParameters` | Khai báo các placeholder, cột SQL và giá trị mặc định |
-| `bodyTemplateDelimiters` | Cặp dấu mở/đóng; mặc định `["{{", "}}"]` |
 | `mode` | `single_request` hoặc `paged`; mặc định paged khi có pagination, ngược lại single_request |
-| `response` | Định dạng và vị trí dòng; mặc định JSON, array, `/data` |
+| `response` | Vị trí dòng JSON qua `rows`; mặc định `/data` (tự suy diễn array hoặc object) |
 | `pagination` | Quy tắc trang; chỉ dùng với paged |
 | `limit` | Đọc hết hay giới hạn số trang có chủ đích |
 
@@ -584,7 +573,6 @@ YAML:
 read:
   method: POST
   path: /customers/search
-  bodyTemplateDelimiters: ["{{", "}}"] # Có thể bỏ dòng này: đây là mặc định.
   bodyTemplate: |
     {
       "tenant": "example",
@@ -599,7 +587,7 @@ read:
     active:
       column: active
       default: null                # SELECT * gửi null.
-  response: {format: json, shape: array, rows: /data}
+  response: {rows: /data}
 ```
 
 Body được gửi lần lượt cho hai request (`id = 1`, rồi `id = 3`):
@@ -658,22 +646,12 @@ chữ, số, dấu gạch dưới và không bắt đầu bằng số. Một pla
 ở nhiều vị trí. JSON sai, key trùng hoặc binding đè lên trường phân trang bị
 phát hiện khi nạp catalog. JSON gửi đi có thể được chuẩn hóa khoảng trắng.
 
-### Đổi dấu bọc
+### Dấu bọc placeholder
 
-Khi JSON mẫu có sẵn chuỗi `{{...}}` dành cho hệ thống khác, chọn cặp dấu riêng:
-
-```yaml
-bodyTemplateDelimiters: ["<<", ">>"]
-bodyTemplate: |
-  {"name": <<name>>, "external_template": "{{other_system}}"}
-bodyTemplateParameters:
-  name: name
-```
-
-Dấu mở và dấu đóng phải là hai chuỗi khác nhau, không rỗng, không chứa khoảng
-trắng, dấu nháy kép hoặc dấu gạch chéo ngược. Connector tìm đúng chuỗi dấu bọc,
-không coi chúng là regex. Mặc định không cần khai báo gì thêm để dùng `{{name}}`.
-Template chỉ áp dụng cho body, chưa áp dụng cho path, query hay header.
+Placeholder trong `bodyTemplate` luôn dùng cặp dấu cố định `{{` và `}}` (ví dụ
+`{{id}}`). Tùy chọn `bodyTemplateDelimiters` đã bị loại bỏ và bị từ chối khi
+nạp catalog. Template chỉ áp dụng cho body, chưa áp dụng cho path, query hay
+header.
 
 ### Điều kiện SQL nào được bind?
 
@@ -726,8 +704,8 @@ hoặc total_pages; total_pages chỉ page và cần `end.pointer`.
 
 GET next_url dùng URL tiếp theo từ body/header/Link; không hỗ trợ POST next_url.
 Header next cần name; Link header cần name và rel. Next URL phải cùng origin;
-URL tương đối được resolve từ response hiện tại. NDJSON chỉ lấy metadata phân
-trang từ header, không dùng total_pages ở body.
+URL tương đối được resolve từ response hiện tại. Connector chỉ hỗ trợ JSON;
+`response.format` và `response.shape` đã bị loại bỏ và bị từ chối khi nạp catalog.
 
 `limit` mặc định `{mode: all}` khi paged. Đọc N trang dùng `{mode: pages, count: N}`.
 Giới hạn này chủ đích kết thúc scan. Connector không có trần số trang riêng.
@@ -788,7 +766,7 @@ tables:
       method: GET
       path: /inventory
       mode: single_request
-      response: {format: json, shape: array, rows: ''}
+      response: {rows: ''}
 ```
 
 ```sql

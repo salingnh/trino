@@ -49,7 +49,6 @@ final class TestRestBody
         parameters.put("active", "active");
         parameters.putObject("tenant").put("default", "example");
         var table = TestingRestReader.table(config, root);
-        assertThat(table.plan().read().path("bodyTemplateDelimiters")).isEqualTo(json("[\"{{\",\"}}\"]"));
         String text = "Tiếng Việt \"quoted\" \\ newline\n {{id}} ],\"injected\":true";
         Map<String, JsonNode> values = Map.of("id", json("42"), "name", RestClient.JSON.getNodeFactory().textNode(text), "active", json("true"));
         var body = table.plan().body().build(values);
@@ -61,16 +60,19 @@ final class TestRestBody
     }
 
     @Test
-    void customDelimitersAreLiteralAndDoNotReplaceOtherSyntax()
+    void rejectsRemovedBodyTemplateDelimiters()
             throws Exception
     {
-        var root = definition();
-        var read = read(root);
-        read.put("bodyTemplate", "{\"id\":$[ id ]$,\"literal\":\"{{other_system}}\"}");
-        read.putArray("bodyTemplateDelimiters").add("$[").add("]$");
-        read.putObject("bodyTemplateParameters").put("id", "id");
-        var body = TestingRestReader.table(config, root).plan().body().build(Map.of("id", json("42")));
-        assertThat(body).isEqualTo(json("{\"id\":42,\"literal\":\"{{other_system}}\"}"));
+        for (boolean withTemplate : List.of(false, true)) {
+            var root = definition();
+            var read = read(root);
+            if (withTemplate) {
+                read.put("bodyTemplate", "{\"id\":<<id>>}").putObject("bodyTemplateParameters").put("id", "id");
+            }
+            read.putArray("bodyTemplateDelimiters").add("<<").add(">>");
+            assertThatThrownBy(() -> TestingRestReader.table(config, root))
+                    .hasMessageContaining("bodyTemplateDelimiters has been removed");
+        }
     }
 
     @Test
@@ -159,11 +161,6 @@ final class TestRestBody
             read(root).put("bodyTemplate", template).putObject("bodyTemplateParameters").put("id", "id");
             assertThatThrownBy(() -> TestingRestReader.table(config, root)).isInstanceOf(IllegalArgumentException.class);
         }
-        for (String delimiters : List.of("[]", "[\"\",\"}}\"]", "[\"same\",\"same\"]", "[1,2]", "[\"{{ \",\"}}\"]")) {
-            var root = definition();
-            read(root).put("bodyTemplate", "{}").set("bodyTemplateDelimiters", json(delimiters));
-            assertThatThrownBy(() -> TestingRestReader.table(config, root)).isInstanceOf(IllegalArgumentException.class);
-        }
         for (String parameters : List.of("{\"id\":{\"column\":\"missing\"}}", "{\"id\":{\"column\":\"id\",\"pointer\":\"/id\"}}")) {
             var root = definition();
             read(root).put("bodyTemplate", "{\"id\":{{id}}}").set("bodyTemplateParameters", json(parameters));
@@ -174,11 +171,9 @@ final class TestRestBody
             read(root).put("bodyTemplate", "{\"id\":{{id}}}").set("bodyTemplateParameters", json("{\"id\":{\"column\":\"id\",\"mode\":\"" + mode + "\"}}"));
             assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("bodyTemplateParameters.mode has been removed");
         }
-        for (String option : List.of("bodyTemplateParameters", "bodyTemplateDelimiters")) {
-            var root = definition();
-            read(root).putObject(option);
-            assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("require bodyTemplate");
-        }
+        var missingTemplate = definition();
+        read(missingTemplate).putObject("bodyTemplateParameters");
+        assertThatThrownBy(() -> TestingRestReader.table(config, missingTemplate)).hasMessageContaining("require bodyTemplate");
         var root = definition();
         read(root).put("bodyTemplate", "{}");
         read(root).put("method", "GET");

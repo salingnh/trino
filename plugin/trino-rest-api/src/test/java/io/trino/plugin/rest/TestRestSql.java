@@ -94,8 +94,7 @@ final class TestRestSql
             read.putObject("pagination").put("type", "cursor");
             var template = customers.deepCopy();
             var templateRead = (ObjectNode) template.path("read");
-            templateRead.put("bodyTemplate", "{\"filters\":{\"id\":<<customer>>,\"active\":<<enabled>>}}");
-            templateRead.putArray("bodyTemplateDelimiters").add("<<").add(">>");
+            templateRead.put("bodyTemplate", "{\"filters\":{\"id\":{{customer}},\"active\":{{enabled}}}}");
             var templateParameters = templateRead.putObject("bodyTemplateParameters");
             templateParameters.putObject("customer").put("column", "id").putNull("default");
             templateParameters.putObject("enabled").put("column", "active").putNull("default");
@@ -236,8 +235,7 @@ final class TestRestSql
                         read:
                           method: POST
                           path: /items/search
-                          bodyTemplateDelimiters: ["${", "}"]
-                          bodyTemplate: '{"sources":[${id}]}'
+                          bodyTemplate: '{"sources":[{{id}}]}'
                           bodyTemplateParameters:
                             id:
                               column: id

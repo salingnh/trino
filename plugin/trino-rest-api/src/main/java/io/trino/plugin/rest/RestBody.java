@@ -57,7 +57,8 @@ final class RestBody
 
     RestBody(ObjectNode read)
     {
-        require(read.has("bodyTemplate") || (!read.has("bodyTemplateParameters") && !read.has("bodyTemplateDelimiters")), "Template options require bodyTemplate");
+        require(!read.has("bodyTemplateDelimiters"), "bodyTemplateDelimiters has been removed; use {{ and }} placeholders");
+        require(read.has("bodyTemplate") || !read.has("bodyTemplateParameters"), "Template options require bodyTemplate");
         List<Binding> configured = new ArrayList<>();
         JsonNode parameters = read.path("bodyTemplateParameters");
         if (!parameters.isMissingNode()) {
@@ -81,12 +82,7 @@ final class RestBody
         bindings = List.copyOf(configured);
         if (read.has("bodyTemplate")) {
             require(read.path("bodyTemplate").isTextual() && !read.path("bodyTemplate").asText().isBlank(), "bodyTemplate must be a nonempty string");
-            if (!read.has("bodyTemplateDelimiters")) {
-                read.putArray("bodyTemplateDelimiters").add("{{").add("}}");
-            }
-            JsonNode delimiters = read.path("bodyTemplateDelimiters");
-            require(delimiters.isArray() && delimiters.size() == 2 && delimiters.get(0).isTextual() && delimiters.get(1).isTextual(), "bodyTemplateDelimiters must be [opening, closing]");
-            template = new RestBodyTemplate(read.path("bodyTemplate").asText(), delimiters.get(0).asText(), delimiters.get(1).asText(), bindings.stream().map(Binding::key).collect(Collectors.toUnmodifiableSet()));
+            template = new RestBodyTemplate(read.path("bodyTemplate").asText(), bindings.stream().map(Binding::key).collect(Collectors.toUnmodifiableSet()));
         }
         else {
             template = null;

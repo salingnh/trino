@@ -124,6 +124,22 @@ final class TestRestPlanParser
     }
 
     @Test
+    void rejectsRemovedResponseFormatAndShape()
+            throws Exception
+    {
+        for (String format : List.of("json", "ndjson")) {
+            var root = TestingRestReader.definition();
+            ((ObjectNode) root.path("tables").path("orders").path("read")).putObject("response").put("format", format);
+            assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("response.format has been removed");
+        }
+        for (String shape : List.of("array", "object")) {
+            var root = TestingRestReader.definition();
+            ((ObjectNode) root.path("tables").path("orders").path("read")).putObject("response").put("shape", shape);
+            assertThatThrownBy(() -> TestingRestReader.table(config, root)).hasMessageContaining("response.shape has been removed");
+        }
+    }
+
+    @Test
     void compactHandleRoundTripChecksFingerprint()
             throws Exception
     {

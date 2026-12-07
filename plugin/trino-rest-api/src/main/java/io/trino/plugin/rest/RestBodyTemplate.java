@@ -36,29 +36,28 @@ final class RestBodyTemplate
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION.mappedFeature())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
+    private static final String OPENING = "{{";
+    private static final String CLOSING = "}}";
+
     private final List<String> literals = new ArrayList<>();
     private final List<String> names = new ArrayList<>();
     private final Map<String, Set<String>> paths = new HashMap<>();
 
-    RestBodyTemplate(String source, String opening, String closing, Set<String> bindings)
+    RestBodyTemplate(String source, Set<String> bindings)
     {
-        require(!opening.isEmpty() && !closing.isEmpty() && !opening.equals(closing), "bodyTemplateDelimiters must contain two distinct nonempty strings");
-        for (String delimiter : List.of(opening, closing)) {
-            require(delimiter.chars().noneMatch(value -> Character.isWhitespace(value) || value == '"' || value == '\\'), "Invalid bodyTemplate delimiter");
-        }
         boolean quoted = false;
         boolean escaped = false;
         int literalStart = 0;
         for (int index = 0; index < source.length(); index++) {
-            if (source.startsWith(opening, index)) {
+            if (source.startsWith(OPENING, index)) {
                 require(!quoted, "bodyTemplate placeholders must be whole JSON values; remove surrounding quotes");
-                int end = source.indexOf(closing, index + opening.length());
+                int end = source.indexOf(CLOSING, index + OPENING.length());
                 require(end >= 0, "Unclosed bodyTemplate placeholder");
-                String name = source.substring(index + opening.length(), end).trim();
+                String name = source.substring(index + OPENING.length(), end).trim();
                 require(name.matches("[A-Za-z_][A-Za-z0-9_]*") && bindings.contains(name), "Unknown or invalid bodyTemplate placeholder: " + name);
                 literals.add(source.substring(literalStart, index));
                 names.add(name);
-                index = end + closing.length() - 1;
+                index = end + CLOSING.length() - 1;
                 literalStart = index + 1;
                 continue;
             }

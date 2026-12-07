@@ -14,7 +14,7 @@ tables:
       path: /posts
       queryParameters:
         views: views
-      response: {format: json, shape: array, rows: /data}
+      response: {rows: /data}
       pagination:
         type: page
         pageParameter: _page
@@ -31,7 +31,7 @@ tables:
     read:
       method: GET
       path: /comments
-      response: {format: json, shape: array, rows: /data}
+      response: {rows: /data}
       pagination:
         type: page
         pageParameter: _page
@@ -47,4 +47,4 @@ tables:
       method: GET
       path: /profile
       mode: single_request
-      response: {format: json, shape: object, rows: ''}
+      response: {rows: ''}

@@ -50,7 +50,8 @@ final class RestPlanParser
             fields(table.path("schema"), "source", "operationId");
             choice(required(table.path("schema"), "source"), "inline", "openapi");
             require(!table.path("read").has("body") && !table.path("read").has("bodyParameters"), "body and bodyParameters have been removed; use bodyTemplate and bodyTemplateParameters");
-            fields(table.path("read"), "method", "path", "readOnly", "http", "mode", "response", "parameters", "requiredParameters", "queryParameters", "bodyTemplate", "bodyTemplateParameters", "bodyTemplateDelimiters", "pagination", "limit");
+            require(!table.path("read").has("bodyTemplateDelimiters"), "bodyTemplateDelimiters has been removed; use {{ and }} placeholders");
+            fields(table.path("read"), "method", "path", "readOnly", "http", "mode", "response", "parameters", "requiredParameters", "queryParameters", "bodyTemplate", "bodyTemplateParameters", "pagination", "limit");
             object(table.path("read"), "read");
             ObjectNode read = (ObjectNode) table.path("read");
             choice(required(read, "method"), "GET", "POST");
@@ -58,7 +59,7 @@ final class RestPlanParser
             require(!read.has("readOnly") || read.path("readOnly").asBoolean(), "REST operations must be read-only");
             read.put("readOnly", true);
             if (read.path("method").asText().equals("GET")) {
-                require(!read.has("bodyTemplate") && !read.has("bodyTemplateParameters") && !read.has("bodyTemplateDelimiters"), "GET does not accept body template options");
+                require(!read.has("bodyTemplate") && !read.has("bodyTemplateParameters"), "GET does not accept body template options");
             }
             http(read.path("http"));
             for (String map : List.of("parameters", "queryParameters")) {
@@ -80,13 +81,9 @@ final class RestPlanParser
             }
             object(read.path("response"), "response");
             ObjectNode defaults = (ObjectNode) read.path("response");
-            if (!defaults.has("format")) {
-                defaults.put("format", "json");
-            }
-            if (!defaults.has("shape")) {
-                defaults.put("shape", "array");
-            }
-            if (defaults.path("format").asText().equals("json") && !defaults.has("rows")) {
+            require(!defaults.has("format"), "response.format has been removed; only JSON responses are supported");
+            require(!defaults.has("shape"), "response.shape has been removed; array or object shape is inferred automatically");
+            if (!defaults.has("rows")) {
                 defaults.put("rows", "/data");
             }
             if (read.path("mode").asText().equals("paged")) {
@@ -97,30 +94,19 @@ final class RestPlanParser
             }
             RestPlan plan = new RestPlan(compiled, table);
             JsonNode response = read.path("response");
-            fields(response, "format", "shape", "rows");
-            choice(response.path("format").asText("json"), "json", "ndjson");
-            choice(response.path("shape").asText("array"), "array", "object");
-            if (response.path("format").asText("json").equals("json")) {
-                require(response.has("rows") && response.path("rows").isTextual(), "JSON response requires rows pointer");
-                pointer(response.path("rows"));
-            }
-            else {
-                require(!response.has("rows"), "NDJSON does not accept rows");
-            }
+            fields(response, "rows");
+            require(response.has("rows") && response.path("rows").isTextual(), "JSON response requires rows pointer");
+            pointer(response.path("rows"));
             JsonNode paging = read.path("pagination");
             if (read.path("mode").asText().equals("single_request")) {
                 require(!read.has("pagination") && !read.has("limit"), "single_request does not accept pagination or limit");
             }
             else {
                 pagination(paging);
-                require(!response.path("shape").asText("array").equals("object"), "Paged responses must contain arrays");
                 fields(read.path("limit"), "mode", "count");
                 choice(required(read.path("limit"), "mode"), "all", "pages");
                 if (read.path("limit").path("mode").asText().equals("pages")) {
                     positive(read.path("limit").path("count"), 0);
-                }
-                if (response.path("format").asText().equals("ndjson")) {
-                    require(!paging.path("next").path("location").asText().equals("body") && !paging.path("end").path("type").asText().equals("total_pages"), "NDJSON pagination metadata must use headers");
                 }
             }
             if (table.path("schema").path("source").asText().equals("openapi")) {
@@ -301,12 +287,30 @@ final class RestPlanParser
             shape = RestSchema.resolve(spec, shape.path("properties").path(pointer.getMatchingProperty()), new HashSet<>());
             pointer = pointer.tail();
         }
-        if (!read.path("response").path("shape").asText("array").equals("object")) {
+        if (isArraySchema(shape)) {
             shape = RestSchema.resolve(spec, shape.path("items"), new HashSet<>());
+        }
+        else {
+            require(!read.path("mode").asText().equals("paged"), "Paged responses must contain arrays");
         }
         List<RestColumn> columns = new ArrayList<>();
         shape.path("properties").properties().forEach(field -> columns.add(new RestColumn(field.getKey().toLowerCase(Locale.ENGLISH), RestSchema.type(spec, field.getValue(), new HashSet<>()), "/" + field.getKey().replace("~", "~0").replace("/", "~1"))));
         return List.copyOf(columns);
+    }
+
+    private static boolean isArraySchema(JsonNode schema)
+    {
+        if (schema.has("items") || schema.path("type").asText().equals("array")) {
+            return true;
+        }
+        if (schema.path("type").isArray()) {
+            for (JsonNode item : schema.path("type")) {
+                if (item.asText().equals("array")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static Map<String, String> strings(JsonNode node)

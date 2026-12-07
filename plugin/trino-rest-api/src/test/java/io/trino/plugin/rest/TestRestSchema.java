@@ -298,4 +298,35 @@ final class TestRestSchema
                     .hasMessageContaining("Cannot load REST metadata");
         }
     }
+
+    @Test
+    void infersObjectResponseShapeFromOpenApi()
+            throws Exception
+    {
+        var spec = RestClient.JSON.readTree(
+                """
+                {"openapi":"3.1.1","paths":{"/info":{"get":{"operationId":"getInfo","responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}}}}}}}}}}}
+                """);
+        var single = TestingRestReader.definition();
+        var singleTable = (ObjectNode) single.path("tables").path("orders");
+        singleTable.remove("columns");
+        singleTable.putObject("schema").put("source", "openapi").put("operationId", "getInfo");
+        var singleRead = (ObjectNode) singleTable.path("read");
+        singleRead.remove("pagination");
+        singleRead.put("path", "/info").put("mode", "single_request");
+        singleRead.putObject("response").put("rows", "");
+        assertThat(RestPlanParser.parse(new RestConfig().setBaseUri(URI.create("https://example.org")), single, spec).getFirst().columns())
+                .extracting(RestColumn::type)
+                .containsExactly("bigint", "varchar");
+
+        var paged = TestingRestReader.definition();
+        var pagedTable = (ObjectNode) paged.path("tables").path("orders");
+        pagedTable.remove("columns");
+        pagedTable.putObject("schema").put("source", "openapi").put("operationId", "getInfo");
+        var pagedRead = (ObjectNode) pagedTable.path("read");
+        pagedRead.put("path", "/info");
+        pagedRead.putObject("response").put("rows", "");
+        assertThatThrownBy(() -> RestPlanParser.parse(new RestConfig().setBaseUri(URI.create("https://example.org")), paged, spec))
+                .hasMessageContaining("Paged responses must contain arrays");
+    }
 }

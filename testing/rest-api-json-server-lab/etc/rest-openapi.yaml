@@ -18,8 +18,6 @@ tables:
       queryParameters:
         id: id                    # Filter vẫn được bind tường minh.
       response:
-        format: json
-        shape: array
         rows: /data               # Tìm schema và dữ liệu của từng dòng tại data[].
       pagination:
         type: page
@@ -44,8 +42,6 @@ tables:
         id: id
         customer_id: customer_id
       response:
-        format: json
-        shape: array
         rows: /data
       pagination:
         type: page
@@ -67,9 +63,7 @@ tables:
       path: /info
       mode: single_request
       response:
-        format: json
-        shape: object             # Một object root -> một dòng SQL.
-        rows: ''
+        rows: ''                  # Object ở root -> tự suy diễn một dòng SQL.
 
   customers_template:
     schema:
@@ -79,7 +73,6 @@ tables:
       method: POST
       path: /customers/search
       mode: paged
-      bodyTemplateDelimiters: ["{{", "}}"]  # Mặc định; có thể đổi thành ["<<", ">>"].
       bodyTemplate: |
         {
           "tenant": "example",
@@ -95,8 +88,6 @@ tables:
           column: active
           default: null
       response:
-        format: json
-        shape: array
         rows: /data
       pagination:
         type: page

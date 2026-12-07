@@ -90,7 +90,7 @@ WHERE url IN (
 báo thiếu `sources` trước HTTP; không được hiểu là list toàn bộ dữ liệu.
 
 `etc-enrich/rest-enrich.yaml` chỉ dùng `bodyTemplate` với `"sources": [{{sources}}]`,
-dấu bọc mặc định `{{`/`}}`. Placeholder `sources` lấy cột SQL `url`, `required: true`,
+dấu bọc cố định `{{`/`}}`. Placeholder `sources` lấy cột SQL `url`, `required: true`,
 không có default. Các cột được infer từ OpenAPI operation `extractSources`, tại array
 `/result`. Response echo đúng URL đã tra cứu để Trino kiểm tra lại filter SQL.
 

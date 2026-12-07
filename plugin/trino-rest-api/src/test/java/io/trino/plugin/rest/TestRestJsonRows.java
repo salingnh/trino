@@ -28,7 +28,7 @@ final class TestRestJsonRows
     @Test
     void nestedRowsAndTrailingMetadata()
     {
-        try (var rows = rows("{\"payload\":{\"items\":[{\"id\":1},{\"id\":2}]},\"next\":\"cursor\"}", "/payload/items", "json", "array", Set.of("/next"))) {
+        try (var rows = rows("{\"payload\":{\"items\":[{\"id\":1},{\"id\":2}]},\"next\":\"cursor\"}", "/payload/items", false, Set.of("/next"))) {
             assertThat(rows.next().path("id").asInt()).isEqualTo(1);
             assertThat(rows.next().path("id").asInt()).isEqualTo(2);
             assertThat(rows.next()).isNull();
@@ -37,16 +37,28 @@ final class TestRestJsonRows
     }
 
     @Test
-    void objectAndNdjson()
+    void infersArrayAndObjectAutomatically()
     {
-        try (var rows = rows("{\"id\":1}", "", "json", "object", Set.of())) {
+        try (var rows = rows("{\"id\":1}", "", true, Set.of())) {
             assertThat(rows.next().path("id").asInt()).isEqualTo(1);
             assertThat(rows.next()).isNull();
         }
-        try (var rows = rows("{\"id\":1}\n{\"id\":2}\n", "", "ndjson", "array", Set.of())) {
+        try (var rows = rows("{\"result\":{\"id\":1}}", "/result", true, Set.of())) {
+            assertThat(rows.next().path("id").asInt()).isEqualTo(1);
+            assertThat(rows.next()).isNull();
+        }
+        try (var rows = rows("[{\"id\":1},{\"id\":2}]", "", true, Set.of())) {
             assertThat(rows.next().path("id").asInt()).isEqualTo(1);
             assertThat(rows.next().path("id").asInt()).isEqualTo(2);
             assertThat(rows.next()).isNull();
+        }
+        try (var rows = rows("{\"id\":1}", "", false, Set.of())) {
+            assertThatThrownBy(rows::next).hasMessageContaining("Paged responses must contain arrays");
+        }
+        for (String scalar : List.of("{\"data\":\"bad\"}", "{\"data\":null}")) {
+            try (var rows = rows(scalar, "/data", true, Set.of())) {
+                assertThatThrownBy(rows::next).hasMessageContaining("REST rows pointer must select an array or object");
+            }
         }
     }
 
@@ -54,7 +66,7 @@ final class TestRestJsonRows
     void rejectsMalformedDuplicateAndMultipleRoots()
     {
         for (String input : List.of("{\"data\":[{\"id\":1,\"id\":2}]}", "{\"data\":[]} {\"data\":[]}", "{\"other\":[]}", "{\"data\":[")) {
-            try (var rows = rows(input, "/data", "json", "array", Set.of())) {
+            try (var rows = rows(input, "/data", true, Set.of())) {
                 assertThatThrownBy(() -> {
                     while (rows.next() != null) {
                         /* Consume the complete document to detect trailing errors. */
@@ -67,17 +79,17 @@ final class TestRestJsonRows
     @Test
     void acceptsLargeRowsAndRejectsMetadataObjects()
     {
-        try (var rows = rows("{\"data\":[{\"name\":\"" + "x".repeat(9 * 1024 * 1024) + "\"}]}", "/data", "json", "array", Set.of())) {
+        try (var rows = rows("{\"data\":[{\"name\":\"" + "x".repeat(9 * 1024 * 1024) + "\"}]}", "/data", true, Set.of())) {
             assertThat(rows.next().path("name").asText()).hasSize(9 * 1024 * 1024);
             assertThat(rows.next()).isNull();
         }
-        try (var rows = rows("{\"data\":[],\"next\":{\"a\":1}}", "/data", "json", "array", Set.of("/next"))) {
+        try (var rows = rows("{\"data\":[],\"next\":{\"a\":1}}", "/data", true, Set.of("/next"))) {
             assertThatThrownBy(rows::next).isInstanceOf(RuntimeException.class);
         }
     }
 
-    private RestJsonRows rows(String body, String pointer, String format, String shape, Set<String> metadata)
+    private RestJsonRows rows(String body, String pointer, boolean allowObject, Set<String> metadata)
     {
-        return new RestJsonRows(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), pointer, format, shape, metadata);
+        return new RestJsonRows(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), pointer, allowObject, metadata);
     }
 }

@@ -28,8 +28,6 @@ tables:                                 # Danh sách bảng SQL được connect
       path: /api/scrap-command/v1/Scrap/ExtractSource # Endpoint ghép với base URI trong catalog.
       mode: single_request              # Một lần gọi logic mỗi scan, không phân trang; vẫn có thể retry.
 
-      # Dấu bọc mặc định là {{ và }}. Có thể đổi cặp dấu bên dưới nếu cần.
-      bodyTemplateDelimiters: ["{{", "}}"]
       # Hai cờ parse_* gửi boolean false cố định; nghiệp vụ do API quy định.
       # {{sources}} thay bằng một URL; đặt trong [{{sources}}] vì template không tự bọc array.
       # Không thêm comment # vào bên trong JSON dưới đây.
@@ -45,9 +43,7 @@ tables:                                 # Danh sách bảng SQL được connect
           column: url                   # url = ... hoặc url IN (...) -> lặp 1 request cho mỗi URL.
           required: true                # Không có input/default thì lỗi trước HTTP; ở đây không có default.
 
-      response:                         # Cách chuyển response API thành các dòng SQL.
-        format: json                    # Parse nội dung response dưới dạng JSON.
-        shape: array                    # Vùng được chọn là array, không nhất thiết toàn bộ response.
+      response:                         # Cách chuyển response JSON thành các dòng SQL.
         rows: /result                   # Chọn array result; mỗi phần tử là một dòng SQL.
 ```
 
@@ -81,8 +77,6 @@ tables:                                 # Danh sách bảng SQL được connect
       path: /api/scrap-command/v1/Scrap/ExtractSource # Endpoint ghép với base URI trong catalog.
       mode: single_request              # Một lần gọi logic mỗi scan, không phân trang; vẫn có thể retry.
 
-      # Dấu bọc mặc định là {{ và }}. Có thể đổi cặp dấu bên dưới nếu cần.
-      bodyTemplateDelimiters: ["{{", "}}"]
       # Hai cờ parse_* gửi boolean false cố định; nghiệp vụ do API quy định.
       # {{sources}} thay bằng một URL; đặt trong [{{sources}}] vì template không tự bọc array.
       # Không thêm comment # vào bên trong JSON dưới đây.
@@ -98,8 +92,6 @@ tables:                                 # Danh sách bảng SQL được connect
           column: url                   # url = ... hoặc url IN (...) -> lặp 1 request cho mỗi URL.
           required: true                # Không có input/default thì lỗi trước HTTP; ở đây không có default.
 
-      response:                         # Cách chuyển response API thành các dòng SQL.
-        format: json                    # Parse nội dung response dưới dạng JSON.
-        shape: array                    # Vùng được chọn là array, không nhất thiết toàn bộ response.
+      response:                         # Cách chuyển response JSON thành các dòng SQL.
         rows: /result                   # Dùng để tìm schema trong OpenAPI và đọc dòng trong response.
 ```

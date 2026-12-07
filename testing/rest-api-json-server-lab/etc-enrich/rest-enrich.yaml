@@ -12,7 +12,6 @@ tables:
       method: POST
       path: /api/scrap-command/v1/Scrap/ExtractSource
       mode: single_request
-      bodyTemplateDelimiters: ["{{", "}}"]
       bodyTemplate: |
         {
           "parse_only": false,
@@ -24,6 +23,4 @@ tables:
           column: url
           required: true
       response:
-        format: json
-        shape: array
         rows: /result

@@ -53,13 +53,15 @@ memory/response/record/page safety quotas, control ports or shared filesystem
 requirements. Trino memory accounting and monitoring remain active.
 
 POST bodies use a JSON string in `bodyTemplate` with named bindings in
-`bodyTemplateParameters`. Template delimiters default to `{{` and `}}`; override
-them with `bodyTemplateDelimiters: ["<<", ">>"]`. Placeholders occupy whole JSON
-values without surrounding quotes. Values are JSON encoded, preserving types
-and escaping strings. Each placeholder binds a single value per request, and
-finite SQL `IN` filters repeat the request sequentially for each matching value.
-The removed `body`, `bodyParameters`, and `bodyTemplateParameters.mode` YAML
-fields are rejected at catalog startup.
+`bodyTemplateParameters`. Placeholders always use `{{` and `}}` delimiters and
+occupy whole JSON values without surrounding quotes. Values are JSON encoded,
+preserving types and escaping strings. Each placeholder binds a single value per
+request, and finite SQL `IN` filters repeat the request sequentially for each
+matching value. Only JSON responses are supported, and array vs. object response
+shape is inferred automatically at `response.rows` (default `/data`). The
+removed `body`, `bodyParameters`, `bodyTemplateParameters.mode`,
+`bodyTemplateDelimiters`, `response.format`, and `response.shape` YAML fields
+are rejected at catalog startup.
 
 API authentication uses one optional catalog property:
 

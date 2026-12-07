@@ -240,7 +240,8 @@ final class RestReadSource
         if (paging.path("end").path("type").asText().equals("total_pages")) {
             metadata.add(paging.path("end").path("pointer").asText());
         }
-        rows = new RestJsonRows(opened.open(), plan.read().path("response").path("rows").asText(), plan.read().path("response").path("format").asText(), plan.read().path("response").path("shape").asText(), metadata, amount -> setMemory(amount + pageMemory + requestMemory + visited.size() * 128L));
+        boolean allowObject = !plan.read().path("mode").asText().equals("paged");
+        rows = new RestJsonRows(opened.open(), plan.read().path("response").path("rows").asText(), allowObject, metadata, amount -> setMemory(amount + pageMemory + requestMemory + visited.size() * 128L));
         return true;
     }
 

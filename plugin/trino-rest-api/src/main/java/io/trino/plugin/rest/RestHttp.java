@@ -120,7 +120,7 @@ final class RestHttp
                 throw new TrinoException(GENERIC_EXTERNAL_ERROR, "REST request timeout budget exceeded");
             }
             HttpRequest.Builder builder = HttpRequest.newBuilder(request.uri()).timeout(Duration.ofNanos(remaining))
-                    .header("Accept", "application/json, application/x-ndjson").header("Cache-Control", "no-store");
+                    .header("Accept", "application/json").header("Cache-Control", "no-store");
             if (bearerToken != null) {
                 builder.header("Authorization", "Bearer " + bearerToken);
             }
