@@ -14,6 +14,7 @@
 package io.trino.plugin.elasticsearch.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -92,9 +93,15 @@ final class ElasticsearchQueryShapeMapping
             JsonNode index = entry.index();
             JsonNode mappings = index.path("mappings");
             JsonNode node = mappings;
-            JsonNode meta = mappings.path("_meta").path("trino");
-            if (meta.isMissingNode()) {
-                meta = mappings.path("_meta").path("presto");
+            JsonNode meta;
+            if (field.inferredMapping().isPresent()) {
+                meta = ElasticsearchSchemaInference.validExplicitMetadata(mappings).orElse(MissingNode.getInstance());
+            }
+            else {
+                meta = mappings.path("_meta").path("trino");
+                if (meta.isMissingNode() || meta.isNull()) {
+                    meta = mappings.path("_meta").path("presto");
+                }
             }
             int prefixLength = -1;
             for (String part : path.split("\\.")) {

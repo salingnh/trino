@@ -162,8 +162,9 @@ public final class ElasticsearchQueryRunner
         LOG.info("Running import for %s", table.getTableName());
         String indexName = table.getTableName().toLowerCase(ENGLISH);
         // Preserve the mapping-based types expected by the shared TPC-H query tests.
+        String firstColumn = table.getColumns().getFirst().getSimplifiedColumnName();
         Request create = new Request("PUT", "/" + indexName);
-        create.setJsonEntity("{\"mappings\":{\"_meta\":{\"trino\":{}}}}");
+        create.setJsonEntity(format("{\"mappings\":{\"_meta\":{\"trino\":{\"%s\":{\"isArray\":false}}}}}", firstColumn));
         client.performRequest(create);
         ElasticsearchLoader loader = new ElasticsearchLoader(client, indexName, trinoClient.getServer(), trinoClient.getDefaultSession());
         loader.execute(format("SELECT * from %s", new QualifiedObjectName(TPCH_SCHEMA, TINY_SCHEMA_NAME, table.getTableName().toLowerCase(ENGLISH))));

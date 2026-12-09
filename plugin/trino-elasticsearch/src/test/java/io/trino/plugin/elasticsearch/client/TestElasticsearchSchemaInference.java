@@ -54,18 +54,86 @@ class TestElasticsearchSchemaInference
     void testIndexEligibility()
             throws Exception
     {
-        assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(
+        for (String mapping : List.of(
                 """
                 {"_meta":{"application":"test"},"properties":{}}
-                """))).isTrue();
-        assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(
+                """,
                 """
                 {"_meta":{"trino":{}},"properties":{}}
-                """))).isFalse();
-        assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(
+                """,
                 """
                 {"_meta":{"presto":{}},"properties":{}}
-                """))).isFalse();
+                """,
+                """
+                {"_meta":{"trino":null},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":"bad"},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":[]},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"":{"isArray":true},"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"missing":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{"isArray":"true"}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{"nested":{"isArray":true}}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"presto":{"meta":{"actor_id":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}},"properties":{"meta":{"properties":{"actor_id":{"type":"keyword"}}}}}
+                """,
+                """
+                {"_meta":{"trino":"bad","presto":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """)) {
+            assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(mapping)))
+                    .as("Expected inference for mapping: %s", mapping)
+                    .isTrue();
+        }
+
+        for (String mapping : List.of(
+                """
+                {"_meta":{"trino":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{"isArray":false}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{"asRawJson":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"obj":{"child":{"isArray":true}}}},"properties":{"obj":{"properties":{"child":{"type":"keyword"}}}}}
+                """,
+                """
+                {"_meta":{"trino":{"obj":{"asRawJson":true,"child":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"child":{"type":"keyword"}}}}}
+                """,
+                """
+                {"_meta":{"trino":{"obj":{"isArray":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"isArray":{"type":"keyword"}}}}}
+                """,
+                """
+                {"_meta":{"presto":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":null,"presto":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                """,
+                """
+                {"_meta":{"trino":{"a":{"isArray":true,"asRawJson":true}}},"properties":{"a":{"type":"keyword"}}}
+                """)) {
+            assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(mapping)))
+                    .as("Expected explicit metadata to skip inference for mapping: %s", mapping)
+                    .isFalse();
+        }
     }
 
     @Test

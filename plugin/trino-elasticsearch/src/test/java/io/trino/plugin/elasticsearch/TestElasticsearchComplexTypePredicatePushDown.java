@@ -62,7 +62,7 @@ final class TestElasticsearchComplexTypePredicatePushDown
         String properties =
                 """
                 {
-                    "_meta": {"trino": {}},
+                    "_meta": {"trino": {"col": {"isArray": false}}},
                     "properties": {
                         "col": {
                             "type": "long"
@@ -179,7 +179,7 @@ final class TestElasticsearchComplexTypePredicatePushDown
         String properties =
                 """
                 {
-                    "_meta": {"trino": {}},
+                    "_meta": {"trino": {"col1Row": {"isArray": false}}},
                     "properties": {
                         "col1Row": {
                             "properties": {

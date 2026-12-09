@@ -16,6 +16,7 @@ package io.trino.plugin.elasticsearch.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
@@ -50,8 +51,74 @@ final class ElasticsearchSchemaInference
 
     static boolean needsInference(JsonNode mappings)
     {
+        return mappings.path("properties").isObject() && validExplicitMetadata(mappings).isEmpty();
+    }
+
+    static Optional<JsonNode> validExplicitMetadata(JsonNode mappings)
+    {
+        JsonNode properties = mappings.path("properties");
         JsonNode metadata = mappings.path("_meta");
-        return !metadata.has("trino") && !metadata.hasNonNull("presto") && mappings.path("properties").isObject();
+        if (!properties.isObject() || !metadata.isObject()) {
+            return Optional.empty();
+        }
+        JsonNode candidate = metadata.path("trino");
+        if (candidate.isMissingNode() || candidate.isNull()) {
+            candidate = metadata.path("presto");
+        }
+        if (candidate.isMissingNode() || candidate.isNull() || !isValidExplicitMetadata(candidate, properties)) {
+            return Optional.empty();
+        }
+        return Optional.of(candidate);
+    }
+
+    static boolean hasExplicitMetadataKey(JsonNode mappings)
+    {
+        JsonNode metadata = mappings.path("_meta");
+        return metadata.isObject() && (metadata.has("trino") || metadata.has("presto"));
+    }
+
+    private static boolean isValidExplicitMetadata(JsonNode meta, JsonNode properties)
+    {
+        if (!meta.isObject() || meta.isEmpty() || !properties.isObject()) {
+            return false;
+        }
+        for (Map.Entry<String, JsonNode> entry : meta.properties()) {
+            String name = entry.getKey();
+            if (name.isEmpty() || !properties.has(name) || !isValidFieldMetadata(entry.getValue(), properties.get(name))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidFieldMetadata(JsonNode fieldMeta, JsonNode fieldDefinition)
+    {
+        if (!fieldMeta.isObject() || fieldMeta.isEmpty()) {
+            return false;
+        }
+        String fieldType = "object";
+        if (fieldDefinition.has("type")) {
+            fieldType = fieldDefinition.get("type").asText();
+        }
+        JsonNode childProperties = NullNode.getInstance();
+        if (fieldType.equals("object") || fieldType.equals("nested")) {
+            childProperties = fieldDefinition.path("properties");
+        }
+        for (Map.Entry<String, JsonNode> entry : fieldMeta.properties()) {
+            String key = entry.getKey();
+            JsonNode value = entry.getValue();
+            if (key.isEmpty()) {
+                return false;
+            }
+            if ((key.equals("isArray") || key.equals("asRawJson")) && value.isBoolean()) {
+                continue;
+            }
+            if (childProperties.isObject() && childProperties.has(key) && isValidFieldMetadata(value, childProperties.get(key))) {
+                continue;
+            }
+            return false;
+        }
+        return true;
     }
 
     // A query per missing path avoids drawing the same three documents for unrelated sparse fields.

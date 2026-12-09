@@ -162,7 +162,7 @@ final class TestElasticsearchProjectionPushdownPlans
         String tableName = "test_simple_projection_pushdown" + randomNameSuffix();
         QualifiedObjectName completeTableName = new QualifiedObjectName(CATALOG, SCHEMA, tableName);
         Request create = new Request("PUT", "/" + tableName);
-        create.setJsonEntity("{\"mappings\":{\"_meta\":{\"trino\":{}}}}");
+        create.setJsonEntity("{\"mappings\":{\"_meta\":{\"trino\":{\"col0\":{\"isArray\":false}}}}}");
         client.performRequest(create);
 
         index(tableName, ImmutableMap.<String, Object>builder()
