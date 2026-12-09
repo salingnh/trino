@@ -50,7 +50,7 @@ class TestElasticsearchQueryShapeMapping
         var schema = new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(false, false, "value", new IndexMetadata.PrimitiveType("keyword"))));
         var indices = JSON.readTree(
                 """
-                {"a":{"settings":{"index.mapping.ignore_above":"2"},"mappings":{"_meta":{"trino":{}},"properties":{"value":{"type":"keyword"}}}}}
+                {"a":{"settings":{"index.mapping.ignore_above":"2"},"mappings":{"_meta":{"trino":{"value":{"isArray":false}}},"properties":{"value":{"type":"keyword"}}}}}
                 """);
         var field = ElasticsearchQueryShapeMapping.apply(schema, indices).fields().getFirst();
         assertThat(field.predicateMappingSafe()).isFalse();
@@ -118,6 +118,32 @@ class TestElasticsearchQueryShapeMapping
         }
         assertThat(eligible("{\"type\":\"long\"}", "{}", ",\"_source\":{\"enabled\":false}")).isFalse();
         assertThat(eligible("{\"type\":\"long\"}", "{}", ",\"_meta\":{\"trino\":{\"value\":{\"isArray\":true}}}")).isFalse();
+    }
+
+    @Test
+    void testInferredFieldIgnoresInvalidMeta()
+            throws Exception
+    {
+        var inferredSchema = new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(
+                false,
+                false,
+                "value",
+                new IndexMetadata.PrimitiveType("long"),
+                true,
+                true,
+                Optional.of(new IndexMetadata.InferredMapping(
+                        0,
+                        Optional.empty(),
+                        Set.of("INTEGER"),
+                        true,
+                        IndexMetadata.InferredScalarMode.DOC_VALUES)))));
+        var indices = JSON.readTree(
+                """
+                {"a":{"settings":{},"mappings":{"_meta":{"trino":{"":{"isArray":true},"value":{"isArray":true}}},"properties":{"value":{"type":"long"}}}}}
+                """);
+        var field = ElasticsearchQueryShapeMapping.apply(inferredSchema, indices).fields().getFirst();
+        assertThat(field.predicateMappingSafe()).isTrue();
+        assertThat(field.supportsQueryShapes()).isTrue();
     }
 
     @Test

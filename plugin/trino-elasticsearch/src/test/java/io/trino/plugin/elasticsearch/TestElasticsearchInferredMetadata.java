@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.trino.plugin.elasticsearch.ElasticsearchErrorCode.ELASTICSEARCH_INVALID_METADATA;
@@ -321,6 +322,53 @@ class TestElasticsearchInferredMetadata
         }
     }
 
+    @Test
+    void testInvalidExplicitMetadataFallsBackToInference()
+            throws Exception
+    {
+        for (String meta : List.of(
+                "\"_meta\":{\"trino\":{}}, ",
+                "\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":true}}}, ",
+                "\"_meta\":{\"presto\":{\"meta\":{\"actor_id\":{\"type\":\"text\",\"fields\":{\"keyword\":{\"type\":\"keyword\"}}}}}}, ")) {
+            try (Server server = new Server(true)) {
+                server.eventsMeta.set(meta);
+                var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "events"), Optional.empty(), Optional.empty());
+                assertThat(table).isNotNull();
+                Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
+                ElasticsearchColumnHandle users = (ElasticsearchColumnHandle) columns.get("users");
+                ElasticsearchColumnHandle age = (ElasticsearchColumnHandle) columns.get("age");
+                assertThat(users.inferred()).isTrue();
+                assertThat(users.type()).isEqualTo(new ArrayType(RowType.rowType(
+                        RowType.field("city", VARCHAR),
+                        RowType.field("license_plate", new ArrayType(new ArrayType(VARCHAR))),
+                        RowType.field("name", VARCHAR))));
+                assertThat(age.type()).isEqualTo(BIGINT);
+                assertThat(age.supportsPredicates()).isTrue();
+
+                Domain range = Domain.create(ValueSet.ofRanges(Range.greaterThan(BIGINT, 1L)), false);
+                var filtered = server.metadata.applyFilter(
+                        server.session,
+                        table,
+                        new Constraint(TupleDomain.withColumnDomains(Map.of(age, range)))).orElseThrow();
+                assertThat(filtered.getRemainingFilter().isAll()).isTrue();
+
+                Page page = server.readDocuments((ElasticsearchTableHandle) filtered.getHandle(), List.of(users, age));
+                assertThat(page.getPositionCount()).isEqualTo(1);
+                RowBlock row = (RowBlock) ((ArrayBlock) page.getBlock(0)).getArray(0);
+                assertThat(VARCHAR.getSlice(row.getFieldBlock(0), 0).toStringUtf8()).isEqualTo("[\"Huế\"]");
+                assertThat(BIGINT.getLong(page.getBlock(1), 0)).isEqualTo(2);
+                assertThat(server.scanRequests.getLast().path("query").toString()).contains("\"range\"", "\"age\"");
+            }
+        }
+
+        try (Server server = new Server(true)) {
+            server.emptyMeta.set("\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":true}}}, ");
+            var emptyAge = server.client.getIndexMetadata("empty").schema().fields().getFirst();
+            assertThat(emptyAge.isArray()).isFalse();
+            assertThat(emptyAge.inferredMapping()).isEmpty();
+        }
+    }
+
     private static final class Server
             implements AutoCloseable
     {
@@ -330,6 +378,8 @@ class TestElasticsearchInferredMetadata
         private final TestingConnectorSession session;
         private final AtomicBoolean populated = new AtomicBoolean();
         private final AtomicBoolean explicit = new AtomicBoolean();
+        private final AtomicReference<String> eventsMeta = new AtomicReference<>("");
+        private final AtomicReference<String> emptyMeta = new AtomicReference<>("");
         private final AtomicBoolean drift = new AtomicBoolean();
         private final AtomicBoolean scalarDrift = new AtomicBoolean();
         private final AtomicBoolean msearchFail = new AtomicBoolean();
@@ -352,8 +402,8 @@ class TestElasticsearchInferredMetadata
                                                  {"index":"events","docs.count":"4","docs.deleted":"0"}]
                                                 """;
                         case "/empty" -> """
-                                         {"empty":{"settings":{"index.uuid":"empty"},"mappings":{"properties":{"age":{"type":"long"}}}}}
-                                         """;
+                                         {"empty":{"settings":{"index.uuid":"empty"},"mappings":{%s"properties":{"age":{"type":"long"}}}}}
+                                         """.formatted(emptyMeta.get());
                         case "/failed" -> """
                                           {"failed":{"settings":{"index.uuid":"failed"},"mappings":{"properties":{"age":{"type":"long"}}}}}
                                           """;
@@ -407,7 +457,7 @@ class TestElasticsearchInferredMetadata
                         }
                         case "/events", "/events/_mappings" -> """
                                                                {"events":{"settings":{"index.uuid":"a"},"mappings":{%s%s}}}
-                                                               """.formatted(explicit.get() ? "\"_meta\":{\"trino\":{}}, " : "", PROPERTIES);
+                                                               """.formatted(explicit.get() ? "\"_meta\":{\"trino\":{\"users\":{\"isArray\":false}}}, " : eventsMeta.get(), PROPERTIES);
                         case "/events/_search" -> {
                             JsonNode request = JSON.readTree(exchange.getRequestBody());
                             if (request.path("size").asInt(-1) == 0) {

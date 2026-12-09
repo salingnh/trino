@@ -265,10 +265,12 @@ Mỗi cột chỉ có thể bật một trong hai cờ `asRawJson` và `isArray`
 (elasticsearch-schema-inference-vi)=
 ### Suy luận schema
 
-Suy luận schema bật mặc định với index thiếu cả `_meta.trino` lẫn
-`_meta.presto` cũ. Khi có `_meta.trino`, connector bỏ qua bước lấy mẫu cho
-index và dùng thiết lập đã khai báo cùng các giá trị mặc định. Thêm dòng sau
-vào tệp cấu hình catalog để tắt suy luận.
+Suy luận schema bật mặc định với index thiếu, rỗng hoặc có metadata `_meta.trino`
+và `_meta.presto` cũ không hợp lệ (ví dụ `{}` hoặc cấu hình không đúng định dạng
+Trino). Khi có `_meta.trino` (hoặc `_meta.presto`) hợp lệ khai báo thiết lập cho
+ít nhất một trường đã map, connector bỏ qua bước lấy mẫu cho index và dùng
+thiết lập đã khai báo cùng các giá trị mặc định. Thêm dòng sau vào tệp cấu hình
+catalog để tắt suy luận.
 
 ```properties
 elasticsearch.schema-inference.enabled=false

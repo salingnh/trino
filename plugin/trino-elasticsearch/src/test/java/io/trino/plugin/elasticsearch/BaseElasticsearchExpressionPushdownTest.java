@@ -197,7 +197,7 @@ abstract class BaseElasticsearchExpressionPushdownTest
         Request create = new Request("PUT", "/" + table);
         create.setJsonEntity(
                 """
-                {"mappings":{"_meta":{"trino":{}},"properties":{"id":{"type":"keyword"},"word":{"type":"keyword","index":false,"doc_values":true},"indexed_word":{"type":"keyword"}}}}
+                {"mappings":{"_meta":{"trino":{"id":{"isArray":false}}},"properties":{"id":{"type":"keyword"},"word":{"type":"keyword","index":false,"doc_values":true},"indexed_word":{"type":"keyword"}}}}
                 """);
         client.performRequest(create);
         try {
@@ -294,7 +294,7 @@ abstract class BaseElasticsearchExpressionPushdownTest
         Request create = new Request("PUT", "/" + table);
         create.setJsonEntity(
                 """
-                {"settings":{"index.mapping.ignore_above":2},"mappings":{"_meta":{"trino":{}},"properties":{"word":{"type":"keyword"}}}}
+                {"settings":{"index.mapping.ignore_above":2},"mappings":{"_meta":{"trino":{"word":{"isArray":false}}},"properties":{"word":{"type":"keyword"}}}}
                 """);
         client.performRequest(create);
         try {
