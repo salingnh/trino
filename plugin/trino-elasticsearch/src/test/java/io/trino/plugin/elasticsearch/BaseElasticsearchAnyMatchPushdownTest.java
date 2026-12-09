@@ -604,7 +604,7 @@ public abstract class BaseElasticsearchAnyMatchPushdownTest
         String indexName = "scalar_expressions_" + randomNameSuffix();
         createIndex(indexName,
                 """
-                {"_meta":{"trino":{"id":{"isArray":false}}},"properties":{
+                {"_meta":{"trino":{"id":{"isArray":false},"word":{"isArray":false},"number":{"isArray":false},"double_value":{"isArray":false},"real_value":{"isArray":false},"date_value":{"isArray":false},"flag":{"isArray":false},"unsafe_word":{"isArray":false},"text_only":{"isArray":false}}},"properties":{
                   "id":{"type":"keyword"},"word":{"type":"keyword"},
                   "number":{"type":"integer"},"double_value":{"type":"double"},"real_value":{"type":"float"},
                   "date_value":{"type":"date"},"flag":{"type":"boolean"},

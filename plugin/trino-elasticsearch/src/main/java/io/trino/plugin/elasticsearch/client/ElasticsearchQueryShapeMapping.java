@@ -14,7 +14,6 @@
 package io.trino.plugin.elasticsearch.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -95,7 +94,7 @@ final class ElasticsearchQueryShapeMapping
             JsonNode node = mappings;
             JsonNode meta;
             if (field.inferredMapping().isPresent()) {
-                meta = ElasticsearchSchemaInference.validExplicitMetadata(mappings).orElse(MissingNode.getInstance());
+                meta = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings).validMeta();
             }
             else {
                 meta = mappings.path("_meta").path("trino");
@@ -195,7 +194,8 @@ final class ElasticsearchQueryShapeMapping
         Optional<String> nestedPath = nested ? Optional.of(path) : Optional.empty();
         boolean indexIgnoresLongValues = indices.stream().anyMatch(entry -> entry.index().path("settings").has("index.mapping.ignore_above"));
         Set<String> indexedFields = object.fields().stream()
-                .filter(field -> !indexIgnoresLongValues && !field.name().contains(".") && !field.isArray()
+                .filter(field -> !indexIgnoresLongValues && !field.name().contains(".") && !field.isArray() && !field.asRawJson()
+                        && field.inferredMapping().map(inferred -> inferred.primitiveType().isEmpty()).orElse(true)
                         && field.type() instanceof IndexMetadata.PrimitiveType primitive && primitive.name().equals("keyword")
                         && primitive.indexed() && primitive.sourceValueSemanticsExact()
                         && safeAcrossIndices(indices, path + "." + field.name(), false, field, false, nestedPath))

@@ -287,13 +287,15 @@ It is not allowed to use `asRawJson` and `isArray` flags simultaneously for the 
 (elasticsearch-schema-inference)=
 ### Schema inference
 
-Schema inference is enabled by default. The connector infers types for an index
-when its mapping has missing, empty, or invalid `_meta.trino` and legacy
-`_meta.presto` metadata (for example `{}` or non-Trino directives). If valid
-explicit `_meta.trino` (or `_meta.presto`) metadata declares settings for at
-least one mapped field, the connector skips sampling for the index and uses the
-declared settings and defaults. To disable inference for the catalog, add the
-following property to its properties file.
+Schema inference is enabled by default and is evaluated **per field** against
+`_meta.trino` (or legacy `_meta.presto` when `_meta.trino` is missing or `null`).
+Fields with valid explicit directives (`isArray` or `asRawJson` booleans, or
+nested fields under an explicit `asRawJson: true` object) keep their declared
+settings and are not sampled. Any mapped field whose `_meta` entry is missing or
+invalid (such as `{}` or non-Trino directives) logs a warning for the invalid
+paths and falls back to schema inference. Sampling is skipped for an index only
+when every mapped field is covered by valid explicit metadata. To disable
+inference for the catalog, add the following property to its properties file.
 
 ```properties
 elasticsearch.schema-inference.enabled=false

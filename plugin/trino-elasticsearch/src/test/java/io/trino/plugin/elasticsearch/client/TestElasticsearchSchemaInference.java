@@ -56,46 +56,22 @@ class TestElasticsearchSchemaInference
     {
         for (String mapping : List.of(
                 """
-                {"_meta":{"application":"test"},"properties":{}}
+                {"_meta":{"application":"test"},"properties":{"a":{"type":"keyword"}}}
                 """,
                 """
-                {"_meta":{"trino":{}},"properties":{}}
+                {"_meta":{"trino":{}},"properties":{"a":{"type":"keyword"}}}
                 """,
                 """
-                {"_meta":{"presto":{}},"properties":{}}
+                {"_meta":{"presto":{}},"properties":{"a":{"type":"keyword"}}}
                 """,
                 """
-                {"_meta":{"trino":null},"properties":{"a":{"type":"keyword"}}}
+                {"_meta":{"trino":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"},"b":{"type":"keyword"}}}
                 """,
                 """
-                {"_meta":{"trino":"bad"},"properties":{"a":{"type":"keyword"}}}
+                {"_meta":{"trino":{"obj":{"child":{"isArray":true}}}},"properties":{"obj":{"properties":{"child":{"type":"keyword"}}}}}
                 """,
                 """
-                {"_meta":{"trino":[]},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"":{"isArray":true},"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"missing":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"a":{}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"a":{"isArray":"true"}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"trino":{"a":{"nested":{"isArray":true}}}},"properties":{"a":{"type":"keyword"}}}
-                """,
-                """
-                {"_meta":{"presto":{"meta":{"actor_id":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}},"properties":{"meta":{"properties":{"actor_id":{"type":"keyword"}}}}}
-                """,
-                """
-                {"_meta":{"trino":"bad","presto":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
+                {"_meta":{"trino":{"obj":{"isArray":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"isArray":{"type":"keyword"}}}}}
                 """)) {
             assertThat(ElasticsearchSchemaInference.needsInference(JSON.readTree(mapping)))
                     .as("Expected inference for mapping: %s", mapping)
@@ -113,13 +89,16 @@ class TestElasticsearchSchemaInference
                 {"_meta":{"trino":{"a":{"asRawJson":true}}},"properties":{"a":{"type":"keyword"}}}
                 """,
                 """
-                {"_meta":{"trino":{"obj":{"child":{"isArray":true}}}},"properties":{"obj":{"properties":{"child":{"type":"keyword"}}}}}
+                {"_meta":{"trino":{"obj":{"isArray":false,"child":{"isArray":true}}}},"properties":{"obj":{"properties":{"child":{"type":"keyword"}}}}}
+                """,
+                """
+                {"_meta":{"trino":{"obj":{"asRawJson":true}}},"properties":{"obj":{"type":"object","properties":{"child":{"type":"keyword"}}}}}
                 """,
                 """
                 {"_meta":{"trino":{"obj":{"asRawJson":true,"child":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"child":{"type":"keyword"}}}}}
                 """,
                 """
-                {"_meta":{"trino":{"obj":{"isArray":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"isArray":{"type":"keyword"}}}}}
+                {"_meta":{"trino":{"obj":{"asRawJson":true,"isArray":{"isArray":true}}}},"properties":{"obj":{"type":"object","properties":{"isArray":{"type":"keyword"}}}}}
                 """,
                 """
                 {"_meta":{"presto":{"a":{"isArray":true}}},"properties":{"a":{"type":"keyword"}}}
@@ -134,6 +113,145 @@ class TestElasticsearchSchemaInference
                     .as("Expected explicit metadata to skip inference for mapping: %s", mapping)
                     .isFalse();
         }
+    }
+
+    @Test
+    void testPerFieldSanitizationAndSelectiveInference()
+            throws Exception
+    {
+        JsonNode mappings = JSON.readTree(
+                """
+                {
+                  "_meta": {
+                    "trino": {
+                      "": {"isArray": true},
+                      "missing": {"isArray": true},
+                      "good": {"isArray": true},
+                      "bad_scalar": {"isArray": "yes"},
+                      "bad_nested": {"nested": {"isArray": true}},
+                      "empty_dir": {},
+                      "raw_obj": {"asRawJson": true},
+                      "partial_obj": {"isArray": "bad", "kept": {"isArray": true}, "extra": {"isArray": true}},
+                      "explicit_obj": {"isArray": true, "declared": {"isArray": false}}
+                    }
+                  },
+                  "properties": {
+                    "good": {"type": "keyword"},
+                    "bad_scalar": {"type": "long"},
+                    "bad_nested": {"type": "keyword"},
+                    "empty_dir": {"type": "keyword"},
+                    "raw_obj": {"type": "object", "properties": {"child": {"type": "keyword"}}},
+                    "partial_obj": {"properties": {"kept": {"type": "keyword"}, "undeclared": {"type": "long"}}},
+                    "explicit_obj": {"type": "object", "properties": {"declared": {"type": "keyword"}, "inferred_child": {"type": "keyword"}}},
+                    "undeclared": {"type": "keyword"}
+                  }
+                }
+                """);
+        var sanitized = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings);
+        assertThat(sanitized.invalidPaths()).containsExactlyInAnyOrder(
+                "\"\"",
+                "missing",
+                "bad_scalar",
+                "bad_nested",
+                "empty_dir",
+                "partial_obj.isArray",
+                "partial_obj.extra");
+        assertThat(sanitized.validMeta().has("good")).isTrue();
+        assertThat(sanitized.validMeta().has("raw_obj")).isTrue();
+        assertThat(sanitized.validMeta().has("bad_scalar")).isFalse();
+        assertThat(sanitized.validMeta().path("partial_obj").has("isArray")).isFalse();
+        assertThat(sanitized.validMeta().path("partial_obj").path("kept").path("isArray").asBoolean()).isTrue();
+        assertThat(sanitized.validMeta().path("explicit_obj").path("isArray").asBoolean()).isTrue();
+        assertThat(sanitized.validMeta().path("explicit_obj").path("declared").path("isArray").asBoolean()).isFalse();
+        assertThat(ElasticsearchSchemaInference.needsInference(mappings, sanitized.validMeta())).isTrue();
+
+        ObjectType schema = new ObjectType(List.of(
+                new Field(false, true, "good", new PrimitiveType("keyword")),
+                field("bad_scalar", "long"),
+                new Field(true, false, "raw_obj", new ObjectType(List.of(field("child", "keyword")))),
+                new Field(false, false, "partial_obj", new ObjectType(List.of(
+                        new Field(false, true, "kept", new PrimitiveType("keyword")),
+                        field("undeclared", "long")))),
+                new Field(false, true, "explicit_obj", new ObjectType(List.of(
+                        field("declared", "keyword"),
+                        field("inferred_child", "keyword")))),
+                field("undeclared", "keyword")));
+        JsonNode index = JSON.createObjectNode().set("mappings", mappings);
+        List<JsonNode> queries = new ArrayList<>();
+        Sample extraSample = sample("2", "{\"undeclared\":\"found\"}");
+        ObjectType inferred = ElasticsearchSchemaInference.infer(
+                schema,
+                index,
+                sanitized.validMeta(),
+                List.of(sample("1",
+                        """
+                        {"good":"ignored_because_explicit","bad_scalar":[1],"raw_obj":{"child":"ignored"},"partial_obj":{"kept":["x"],"undeclared":10},"explicit_obj":[{"declared":"ok","inferred_child":["a"]}]}
+                        """)),
+                batch -> {
+                    queries.addAll(batch);
+                    return List.of(extraSample);
+                });
+
+        assertThat(queries).extracting(query -> query.at("/exists/field").asText()).containsExactly("undeclared");
+        assertThat(inferred.fields().get(0).inferredMapping()).isEmpty();
+        assertThat(inferred.fields().get(0).isArray()).isTrue();
+        assertThat(inferred.fields().get(1).inferredMapping()).isPresent();
+        assertThat(inferred.fields().get(1).isArray()).isTrue();
+        assertThat(inferred.fields().get(2).inferredMapping()).isEmpty();
+        assertThat(inferred.fields().get(2).asRawJson()).isTrue();
+        Field partialObj = inferred.fields().get(3);
+        assertThat(partialObj.inferredMapping()).isPresent();
+        assertThat(partialObj.isArray()).isFalse();
+        assertThat(((ObjectType) partialObj.type()).fields().get(0).inferredMapping()).isEmpty();
+        assertThat(((ObjectType) partialObj.type()).fields().get(0).isArray()).isTrue();
+        assertThat(((ObjectType) partialObj.type()).fields().get(1).inferredMapping()).isPresent();
+        Field explicitObj = inferred.fields().get(4);
+        assertThat(explicitObj.inferredMapping()).isEmpty();
+        assertThat(explicitObj.isArray()).isTrue();
+        assertThat(((ObjectType) explicitObj.type()).fields().get(0).inferredMapping()).isEmpty();
+        assertThat(((ObjectType) explicitObj.type()).fields().get(1).inferredMapping()).isPresent();
+        assertThat(((ObjectType) explicitObj.type()).fields().get(1).isArray()).isTrue();
+        assertThat(inferred.fields().get(5).inferredMapping()).isPresent();
+    }
+
+    @Test
+    void testUndeclaredParentObjectWithExplicitChildStillSamplesChild()
+            throws Exception
+    {
+        JsonNode mappings = JSON.readTree(
+                """
+                {
+                  "_meta": {"trino": {"a": {"b": {"y": {"isArray": true}}}}},
+                  "properties": {
+                    "a": {"properties": {"b": {"properties": {"y": {"type": "keyword"}}}}}
+                  }
+                }
+                """);
+        var sanitized = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings);
+        ObjectType schema = new ObjectType(List.of(new Field(false, false, "a", new ObjectType(List.of(
+                new Field(false, false, "b", new ObjectType(List.of(
+                        new Field(false, true, "y", new PrimitiveType("keyword"))))))))));
+        List<JsonNode> queries = new ArrayList<>();
+        Sample extraSample = sample("2", "{\"a\":{\"b\":{\"y\":[\"ok\"]}}}");
+        ObjectType inferred = ElasticsearchSchemaInference.infer(
+                schema,
+                JSON.createObjectNode().set("mappings", mappings),
+                sanitized.validMeta(),
+                List.of(sample("1", "{}")),
+                batch -> {
+                    queries.addAll(batch);
+                    return List.of(extraSample);
+                });
+        assertThat(queries).extracting(query -> query.at("/exists/field").asText()).containsExactly("a.b.y");
+        Field a = inferred.fields().getFirst();
+        assertThat(a.asRawJson()).isFalse();
+        assertThat(a.isArray()).isFalse();
+        Field b = ((ObjectType) a.type()).fields().getFirst();
+        assertThat(b.asRawJson()).isFalse();
+        assertThat(b.isArray()).isFalse();
+        Field y = ((ObjectType) b.type()).fields().getFirst();
+        assertThat(y.inferredMapping()).isEmpty();
+        assertThat(y.isArray()).isTrue();
     }
 
     @Test

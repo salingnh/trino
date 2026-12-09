@@ -556,14 +556,22 @@ public class ElasticsearchClient
     private IndexMetadata.ObjectType schemaForIndex(String index, JsonNode definition, boolean useBoundedKeyword)
     {
         JsonNode mappings = definition.path("mappings");
-        if (!ElasticsearchSchemaInference.needsInference(mappings)) {
+        if (!mappings.path("properties").isObject()) {
             return mappedSchema(mappings, useBoundedKeyword);
+        }
+
+        ElasticsearchSchemaInference.ExplicitMetadata explicitMetadata = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings);
+        if (!ElasticsearchSchemaInference.needsInference(mappings, explicitMetadata.validMeta())) {
+            if (!explicitMetadata.invalidPaths().isEmpty()) {
+                LOG.warn("Ignoring invalid _meta.trino/_meta.presto entries %s on Elasticsearch index '%s'", explicitMetadata.invalidPaths(), index);
+            }
+            return parseType(mappings.path("properties"), explicitMetadata.validMeta(), useBoundedKeyword, false);
         }
 
         InferenceKey key = new InferenceKey(index, useBoundedKeyword, definition);
         Optional<IndexMetadata.ObjectType> cached;
         try {
-            cached = uncheckedCacheGet(inferredSchemas, key, () -> inferSchema(index, definition, useBoundedKeyword));
+            cached = uncheckedCacheGet(inferredSchemas, key, () -> inferSchema(index, definition, explicitMetadata, useBoundedKeyword));
         }
         catch (UncheckedExecutionException e) {
             throwIfUnchecked(e.getCause());
@@ -572,18 +580,18 @@ public class ElasticsearchClient
         if (cached.isEmpty()) {
             // Use mapping types for an empty index and retry on the next metadata lookup.
             inferredSchemas.asMap().remove(key, cached);
-            return parseType(mappings.path("properties"), NullNode.getInstance(), useBoundedKeyword, false);
+            return parseType(mappings.path("properties"), explicitMetadata.validMeta(), useBoundedKeyword, false);
         }
         return cached.orElseThrow();
     }
 
-    private Optional<IndexMetadata.ObjectType> inferSchema(String index, JsonNode definition, boolean useBoundedKeyword)
+    private Optional<IndexMetadata.ObjectType> inferSchema(String index, JsonNode definition, ElasticsearchSchemaInference.ExplicitMetadata explicitMetadata, boolean useBoundedKeyword)
     {
         JsonNode mappings = definition.path("mappings");
-        if (ElasticsearchSchemaInference.hasExplicitMetadataKey(mappings)) {
-            LOG.warn("Ignoring invalid _meta.trino/_meta.presto on Elasticsearch index '%s' and falling back to schema inference", index);
+        if (!explicitMetadata.invalidPaths().isEmpty()) {
+            LOG.warn("Ignoring invalid _meta.trino/_meta.presto entries %s on Elasticsearch index '%s' and falling back to schema inference for those fields", explicitMetadata.invalidPaths(), index);
         }
-        IndexMetadata.ObjectType mapped = parseType(mappings.path("properties"), NullNode.getInstance(), useBoundedKeyword, true);
+        IndexMetadata.ObjectType mapped = parseType(mappings.path("properties"), explicitMetadata.validMeta(), useBoundedKeyword, true);
         if (mapped.fields().isEmpty() || !mappings.path("_source").path("enabled").asBoolean(true)) {
             return Optional.of(mapped);
         }
@@ -591,7 +599,7 @@ public class ElasticsearchClient
         if (samples.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(ElasticsearchSchemaInference.infer(mapped, definition, samples, queries -> fetchSchemaSamples(index, queries)));
+        return Optional.of(ElasticsearchSchemaInference.infer(mapped, definition, explicitMetadata.validMeta(), samples, queries -> fetchSchemaSamples(index, queries)));
     }
 
     private static ObjectNode schemaSampleRequest(ObjectNode query)

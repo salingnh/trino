@@ -20,6 +20,7 @@ import io.trino.plugin.elasticsearch.client.SearchDocument;
 import io.trino.plugin.elasticsearch.decoders.Decoder;
 import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.InferredValueDecoder;
+import io.trino.plugin.elasticsearch.decoders.RowDecoder;
 import io.trino.spi.Page;
 import io.trino.spi.TrinoException;
 import io.trino.spi.block.Block;
@@ -264,19 +265,22 @@ public class ScanQueryPageSource
         Map<String, Type> result = new HashMap<>();
 
         for (ElasticsearchColumnHandle column : columns) {
-            if (!column.inferred()) {
-                flattenFields(result, column.name(), column.type());
-            }
+            flattenFields(result, column.name(), column.type(), column.decoderDescriptor());
         }
 
         return result;
     }
 
-    private void flattenFields(Map<String, Type> result, String fieldName, Type type)
+    private void flattenFields(Map<String, Type> result, String fieldName, Type type, DecoderDescriptor decoder)
     {
-        if (type instanceof RowType rowType) {
-            for (RowType.Field field : rowType.getFields()) {
-                flattenFields(result, appendPath(fieldName, field.getName().get()), field.getType());
+        if (decoder instanceof InferredValueDecoder.Descriptor) {
+            return;
+        }
+        if (type instanceof RowType rowType && decoder instanceof RowDecoder.Descriptor rowDecoder) {
+            List<RowType.Field> fields = rowType.getFields();
+            List<RowDecoder.NameAndDescriptor> descriptors = rowDecoder.getFields();
+            for (int i = 0; i < fields.size(); i++) {
+                flattenFields(result, appendPath(fieldName, fields.get(i).getName().get()), fields.get(i).getType(), descriptors.get(i).getDescriptor());
             }
         }
         else {

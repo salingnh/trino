@@ -139,11 +139,50 @@ class TestElasticsearchQueryShapeMapping
                         IndexMetadata.InferredScalarMode.DOC_VALUES)))));
         var indices = JSON.readTree(
                 """
-                {"a":{"settings":{},"mappings":{"_meta":{"trino":{"":{"isArray":true},"value":{"isArray":true}}},"properties":{"value":{"type":"long"}}}}}
+                {"a":{"settings":{},"mappings":{"_meta":{"trino":{"":{"isArray":true},"value":{"isArray":"yes"},"other":{"isArray":true}}},"properties":{"value":{"type":"long"},"other":{"type":"keyword"}}}}}
                 """);
         var field = ElasticsearchQueryShapeMapping.apply(inferredSchema, indices).fields().getFirst();
         assertThat(field.predicateMappingSafe()).isTrue();
         assertThat(field.supportsQueryShapes()).isTrue();
+    }
+
+    @Test
+    void testObjectArrayMappingExcludesInferredRawAndCoercedChildren()
+            throws Exception
+    {
+        var row = new IndexMetadata.ObjectType(List.of(
+                new IndexMetadata.Field(false, false, "city", new IndexMetadata.PrimitiveType("keyword")),
+                new IndexMetadata.Field(
+                        true,
+                        false,
+                        "mixed",
+                        new IndexMetadata.PrimitiveType("keyword"),
+                        false,
+                        false,
+                        Optional.of(new IndexMetadata.InferredMapping(0, Optional.empty(), Set.of("STRING", "ARRAY"), false))),
+                new IndexMetadata.Field(
+                        false,
+                        false,
+                        "coerced",
+                        new IndexMetadata.PrimitiveType("long"),
+                        false,
+                        false,
+                        Optional.of(new IndexMetadata.InferredMapping(0, Optional.of("keyword"), Set.of("INTEGER", "STRING"), false)))));
+        var schema = new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(false, true, "users", row)));
+        var indices = JSON.readTree(
+                """
+                {"a":{"settings":{},"mappings":{
+                  "_meta":{"trino":{"users":{"isArray":true,"city":{"isArray":false}}}},
+                  "properties":{"users":{"type":"nested","properties":{
+                    "city":{"type":"keyword"},
+                    "mixed":{"type":"keyword"},
+                    "coerced":{"type":"long"}
+                  }}}
+                }}}
+                """);
+        var mapped = ElasticsearchQueryShapeMapping.apply(schema, indices).fields().getFirst();
+        assertThat(((IndexMetadata.ObjectType) mapped.type()).arrayMapping())
+                .contains(new IndexMetadata.ObjectArrayMapping(true, Set.of("city")));
     }
 
     @Test

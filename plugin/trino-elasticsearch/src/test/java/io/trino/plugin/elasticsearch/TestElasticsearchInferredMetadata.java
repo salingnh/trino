@@ -89,6 +89,25 @@ class TestElasticsearchInferredMetadata
               "half_ratio":{"type":"half_float"}
             }
             """;
+    private static final String EXPLICIT_META =
+            """
+            "_meta":{"trino":{
+              "users":{"isArray":false,"city":{"isArray":false},"license_plate":{"isArray":false},"name":{"isArray":false}},
+              "flag":{"isArray":false},
+              "age":{"isArray":false},
+              "empty_age":{"isArray":false},
+              "address":{"isArray":false,"updated":{"isArray":false}},
+              "ignored_age":{"isArray":false},
+              "local":{"isArray":false},
+              "alias_age":{"isArray":false},
+              "published":{"isArray":false},
+              "boolean_source":{"isArray":false},
+              "occurred":{"isArray":false},
+              "price":{"isArray":false},
+              "ratio":{"isArray":false},
+              "half_ratio":{"isArray":false}
+            }}, \
+            """;
 
     @Test
     void testLazySamplingMappingRefreshAndRead()
@@ -328,7 +347,7 @@ class TestElasticsearchInferredMetadata
     {
         for (String meta : List.of(
                 "\"_meta\":{\"trino\":{}}, ",
-                "\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":true}}}, ",
+                "\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":\"yes\"}}}, ",
                 "\"_meta\":{\"presto\":{\"meta\":{\"actor_id\":{\"type\":\"text\",\"fields\":{\"keyword\":{\"type\":\"keyword\"}}}}}}, ")) {
             try (Server server = new Server(true)) {
                 server.eventsMeta.set(meta);
@@ -362,10 +381,72 @@ class TestElasticsearchInferredMetadata
         }
 
         try (Server server = new Server(true)) {
-            server.emptyMeta.set("\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":true}}}, ");
+            server.emptyMeta.set("\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"age\":{\"isArray\":\"yes\"}}}, ");
             var emptyAge = server.client.getIndexMetadata("empty").schema().fields().getFirst();
             assertThat(emptyAge.isArray()).isFalse();
             assertThat(emptyAge.inferredMapping()).isEmpty();
+        }
+    }
+
+    @Test
+    void testPerFieldExplicitAndInferredFallback()
+            throws Exception
+    {
+        try (Server server = new Server(true)) {
+            server.eventsMeta.set(
+                    "\"_meta\":{\"trino\":{\"\":{\"isArray\":true},\"flag\":{\"asRawJson\":true},\"address\":{\"isArray\":false,\"updated\":{\"isArray\":false}},\"age\":{\"isArray\":\"yes\"}}}, ");
+            var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "events"), Optional.empty(), Optional.empty());
+            assertThat(table).isNotNull();
+            Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
+            ElasticsearchColumnHandle flag = (ElasticsearchColumnHandle) columns.get("flag");
+            ElasticsearchColumnHandle address = (ElasticsearchColumnHandle) columns.get("address");
+            ElasticsearchColumnHandle age = (ElasticsearchColumnHandle) columns.get("age");
+            ElasticsearchColumnHandle users = (ElasticsearchColumnHandle) columns.get("users");
+            assertThat(flag.inferred()).isFalse();
+            assertThat(flag.type()).isEqualTo(VARCHAR);
+            assertThat(address.inferred()).isFalse();
+            assertThat(address.type()).isEqualTo(RowType.rowType(RowType.field("updated", TIMESTAMP_MILLIS)));
+            assertThat(age.inferred()).isTrue();
+            assertThat(age.type()).isEqualTo(BIGINT);
+            assertThat(age.supportsPredicates()).isTrue();
+            assertThat(users.inferred()).isTrue();
+            assertThat(users.type()).isEqualTo(new ArrayType(RowType.rowType(
+                    RowType.field("city", VARCHAR),
+                    RowType.field("license_plate", new ArrayType(new ArrayType(VARCHAR))),
+                    RowType.field("name", VARCHAR))));
+
+            Domain range = Domain.create(ValueSet.ofRanges(Range.greaterThan(BIGINT, 1L)), false);
+            var filtered = server.metadata.applyFilter(
+                    server.session,
+                    table,
+                    new Constraint(TupleDomain.withColumnDomains(Map.of(age, range)))).orElseThrow();
+            Page page = server.readDocuments((ElasticsearchTableHandle) filtered.getHandle(), List.of(flag, address, age, users));
+            assertThat(page.getPositionCount()).isEqualTo(1);
+            assertThat(VARCHAR.getSlice(page.getBlock(0), 0).toStringUtf8()).isEqualTo("true");
+            RowBlock addressRow = (RowBlock) page.getBlock(1);
+            assertThat(TIMESTAMP_MILLIS.getLong(addressRow.getFieldBlock(0), 0)).isEqualTo(3_600_000_000L);
+            assertThat(BIGINT.getLong(page.getBlock(2), 0)).isEqualTo(2);
+            RowBlock userRow = (RowBlock) ((ArrayBlock) page.getBlock(3)).getArray(0);
+            assertThat(VARCHAR.getSlice(userRow.getFieldBlock(0), 0).toStringUtf8()).isEqualTo("[\"Huế\"]");
+            assertThat(server.scanRequests.getLast().path("docvalue_fields").toString()).isEqualTo("[\"address.updated\",\"age\"]");
+        }
+
+        try (Server server = new Server(true)) {
+            server.eventsMeta.set("\"_meta\":{\"trino\":{\"users\":{\"isArray\":true,\"name\":{\"isArray\":false}}}}, ");
+            var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "events"), Optional.empty(), Optional.empty());
+            assertThat(table).isNotNull();
+            Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
+            ElasticsearchColumnHandle users = (ElasticsearchColumnHandle) columns.get("users");
+            assertThat(users.inferred()).isTrue();
+            assertThat(users.type()).isEqualTo(new ArrayType(RowType.rowType(
+                    RowType.field("city", VARCHAR),
+                    RowType.field("license_plate", new ArrayType(new ArrayType(VARCHAR))),
+                    RowType.field("name", VARCHAR))));
+            Page page = server.readDocuments(table, List.of(users));
+            assertThat(page.getPositionCount()).isEqualTo(1);
+            RowBlock userRow = (RowBlock) ((ArrayBlock) page.getBlock(0)).getArray(0);
+            assertThat(VARCHAR.getSlice(userRow.getFieldBlock(0), 0).toStringUtf8()).isEqualTo("[\"Huế\"]");
+            assertThat(VARCHAR.getSlice(userRow.getFieldBlock(2), 0).toStringUtf8()).isEqualTo("Bình");
         }
     }
 
@@ -457,7 +538,7 @@ class TestElasticsearchInferredMetadata
                         }
                         case "/events", "/events/_mappings" -> """
                                                                {"events":{"settings":{"index.uuid":"a"},"mappings":{%s%s}}}
-                                                               """.formatted(explicit.get() ? "\"_meta\":{\"trino\":{\"users\":{\"isArray\":false}}}, " : eventsMeta.get(), PROPERTIES);
+                                                               """.formatted(explicit.get() ? EXPLICIT_META : eventsMeta.get(), PROPERTIES);
                         case "/events/_search" -> {
                             JsonNode request = JSON.readTree(exchange.getRequestBody());
                             if (request.path("size").asInt(-1) == 0) {

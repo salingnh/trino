@@ -339,10 +339,21 @@ public class ElasticsearchMetadata
                             (field.type() instanceof ScaledFloatType && field.inferredMapping().map(mapping -> mapping.scalarMode().usesDocValues()).orElse(false)),
                     field.supportsQueryShapes(),
                     field.predicateMappingSafe(),
-                    field.inferredMapping().isPresent()));
+                    hasInferredField(field)));
         }
 
         return result.buildOrThrow();
+    }
+
+    private static boolean hasInferredField(IndexMetadata.Field field)
+    {
+        if (field.inferredMapping().isPresent()) {
+            return true;
+        }
+        if (field.type() instanceof ObjectType objectType) {
+            return objectType.fields().stream().anyMatch(ElasticsearchMetadata::hasInferredField);
+        }
+        return false;
     }
 
     private TypeAndDecoder toTrino(IndexMetadata.Field field)
@@ -1616,6 +1627,7 @@ public class ElasticsearchMetadata
         Type type = baseColumn.type();
         boolean supportsQueryShapes = baseColumn.supportsQueryShapes();
         boolean predicateMappingSafe = baseColumn.predicateMappingSafe();
+        boolean inferred = baseColumn.inferred();
 
         for (int index : indices) {
             verify(type instanceof RowType, "type should be Row type");
@@ -1632,6 +1644,7 @@ public class ElasticsearchMetadata
                     .findFirst().orElseThrow();
             supportsQueryShapes &= mappingField.supportsQueryShapes();
             predicateMappingSafe &= mappingField.predicateMappingSafe();
+            inferred = hasInferredField(mappingField);
             elasticsearchType = mappingField.type();
         }
 
@@ -1643,7 +1656,7 @@ public class ElasticsearchMetadata
                 supportsPredicates(elasticsearchType, projectedColumnType),
                 supportsQueryShapes,
                 predicateMappingSafe,
-                baseColumn.inferred());
+                inferred);
     }
 
     @Override
