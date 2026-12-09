@@ -29,6 +29,8 @@ import io.trino.spi.block.RowBlock;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.Constraint;
 import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.expression.FieldDereference;
+import io.trino.spi.expression.Variable;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.Range;
 import io.trino.spi.predicate.TupleDomain;
@@ -192,7 +194,8 @@ class TestElasticsearchInferredMetadata
                 RowBlock addressRow = (RowBlock) page.getBlock(3);
                 assertThat(TIMESTAMP_MILLIS.getLong(addressRow.getFieldBlock(0), 0)).isEqualTo(3_600_000_000L);
             });
-            assertThat(server.scanRequests.getLast().path("docvalue_fields").toString()).isEqualTo("[\"age\",\"ignored_age\",\"empty_age\"]");
+            assertThat(server.scanRequests.getLast().path("docvalue_fields").toString())
+                    .isEqualTo("[\"age\",\"ignored_age\",\"empty_age\",{\"field\":\"address.updated\",\"format\":\"epoch_millis\"}]");
             assertThat(server.scanRequests.getLast().path("query").toString()).contains("\"range\"", "\"age\"");
 
             server.scalarDrift.set(true);
@@ -450,6 +453,49 @@ class TestElasticsearchInferredMetadata
         }
     }
 
+    @Test
+    void testTextNumbersAndAllNullNestedScalarPushdown()
+            throws Exception
+    {
+        try (Server server = new Server(true)) {
+            server.eventsMeta.set("\"_meta\":{\"trino\":{\"col\":{\"b\":{\"isArray\":true}}}}, ");
+            var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "text_null"), Optional.empty(), Optional.empty());
+            assertThat(table).isNotNull();
+            Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
+            ElasticsearchColumnHandle comment = (ElasticsearchColumnHandle) columns.get("comment");
+            ElasticsearchColumnHandle col = (ElasticsearchColumnHandle) columns.get("col");
+            assertThat(comment.inferred()).isTrue();
+            assertThat(comment.type()).isEqualTo(VARCHAR);
+
+            var projection = server.metadata.applyProjection(
+                    server.session,
+                    table,
+                    List.of(new FieldDereference(BIGINT, new Variable("col", col.type()), 0)),
+                    Map.of("col", col)).orElseThrow();
+            ElasticsearchColumnHandle colA = (ElasticsearchColumnHandle) projection.getAssignments().getFirst().getColumn();
+            assertThat(colA.type()).isEqualTo(BIGINT);
+            assertThat(colA.supportsPredicates()).isTrue();
+            assertThat(colA.predicateMappingSafe()).isTrue();
+
+            var filtered = server.metadata.applyFilter(
+                    server.session,
+                    projection.getHandle(),
+                    new Constraint(TupleDomain.withColumnDomains(Map.of(colA, Domain.notNull(BIGINT))))).orElseThrow();
+            assertThat(filtered.getRemainingFilter().isAll()).isTrue();
+            Page page = server.readDocuments((ElasticsearchTableHandle) filtered.getHandle(), List.of(comment, colA), "text_null");
+            assertThat(page.getPositionCount()).isEqualTo(2);
+            assertThat(VARCHAR.getSlice(page.getBlock(0), 0).toStringUtf8()).isEqualTo("123");
+            assertThat(VARCHAR.getSlice(page.getBlock(0), 1).toStringUtf8()).isEqualTo("1.5");
+            assertThat(page.getBlock(1).isNull(0)).isTrue();
+            assertThat(server.scanRequests.getLast().path("query").toString()).contains("\"exists\"", "\"col.a\"");
+
+            server.drift.set(true);
+            TrinoException failure = catchThrowableOfType(TrinoException.class, () -> server.readDocuments(table, List.of(comment), "text_null"));
+            assertThat(failure.getErrorCode()).isEqualTo(TYPE_MISMATCH.toErrorCode());
+            assertThat(failure).hasMessageContainingAll("text_null", "comment", "ARRAY");
+        }
+    }
+
     private static final class Server
             implements AutoCloseable
     {
@@ -539,6 +585,37 @@ class TestElasticsearchInferredMetadata
                         case "/events", "/events/_mappings" -> """
                                                                {"events":{"settings":{"index.uuid":"a"},"mappings":{%s%s}}}
                                                                """.formatted(explicit.get() ? EXPLICIT_META : eventsMeta.get(), PROPERTIES);
+                        case "/text_null", "/text_null/_mappings" -> """
+                                                                     {"text_null":{"settings":{"index.uuid":"text_null"},"mappings":{"_meta":{"trino":{"col":{"b":{"isArray":true}}}},"properties":{
+                                                                       "comment":{"type":"text"},
+                                                                       "col":{"properties":{"a":{"type":"long"},"b":{"type":"double"}}}
+                                                                     }}}}
+                                                                     """;
+                        case "/text_null/_search" -> {
+                            JsonNode request = JSON.readTree(exchange.getRequestBody());
+                            if (exchange.getRequestURI().getRawQuery() != null && exchange.getRequestURI().getRawQuery().contains("scroll=")) {
+                                scanRequests.add(request);
+                                yield """
+                                      {"hits":{"hits":[
+                                        {"_id":"4","_source":{"comment":%s,"col":{"a":null,"b":[null,0.5]}}},
+                                        {"_id":"5","_source":{"comment":1.5,"col":{"a":null,"b":[0.5]}}}
+                                      ]}}
+                                      """.formatted(drift.get() ? "[\"bad\"]" : "123");
+                            }
+                            samples.add(request);
+                            if (request.path("query").has("match_all")) {
+                                yield """
+                                      {"hits":{"hits":[
+                                        {"_id":"1","_source":{"comment":"hello","col":{"a":null,"b":[null,0.5]}}},
+                                        {"_id":"2","_source":{"comment":123,"col":{"a":null,"b":[0.5]}}},
+                                        {"_id":"3","_source":{"comment":1.5}}
+                                      ]}}
+                                      """;
+                            }
+                            yield """
+                                  {"hits":{"hits":[]}}
+                                  """;
+                        }
                         case "/events/_search" -> {
                             JsonNode request = JSON.readTree(exchange.getRequestBody());
                             if (request.path("size").asInt(-1) == 0) {
@@ -552,7 +629,7 @@ class TestElasticsearchInferredMetadata
                             if (exchange.getRequestURI().getRawQuery() != null && exchange.getRequestURI().getRawQuery().contains("scroll=")) {
                                 scanRequests.add(request);
                                 yield """
-                                      {"hits":{"hits":[{"_id":"4","fields":{"age":[2],"flag":["true"],"published":[true],
+                                      {"hits":{"hits":[{"_id":"4","fields":{"age":[2],"flag":["true"],"address.updated":["3600000"],"published":[true],
                                             "occurred":["1735689600000"],"price":[2.34],"ratio":[0.10000000149011612],"half_ratio":[0.0999755859375]},
                                         "_source":{"flag":true,"age":%s,"ignored_age":"N/A","empty_age":"","address":{"updated":"1970-01-01T02:00:00+0100"},"published":"true","boolean_source":"",
                                             "occurred":"2025/01/01 00:00:00","price":2.341,"ratio":0.1,"half_ratio":0.1,"users":[
@@ -595,11 +672,16 @@ class TestElasticsearchInferredMetadata
 
         private Page readDocuments(ElasticsearchTableHandle table, List<ElasticsearchColumnHandle> columns)
         {
+            return readDocuments(table, columns, "events");
+        }
+
+        private Page readDocuments(ElasticsearchTableHandle table, List<ElasticsearchColumnHandle> columns, String index)
+        {
             try (ScanQueryPageSource pageSource = new ScanQueryPageSource(
                     client,
                     TESTING_TYPE_MANAGER,
                     table,
-                    new ElasticsearchSplit("events", 0, Optional.empty()),
+                    new ElasticsearchSplit(index, 0, Optional.empty()),
                     columns)) {
                 return pageSource.getNextSourcePage().getPage();
             }

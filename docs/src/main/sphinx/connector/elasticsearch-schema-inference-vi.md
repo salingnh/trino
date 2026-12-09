@@ -316,14 +316,14 @@ nháy JSON.
 
 ##### Xung đột kiểu giá trị trong cùng một index
 
-Với trường đơn cấp cao nhất có mapping số, boolean hoặc `date` được hỗ trợ
-và có doc values, connector ưu tiên kiểu trong mapping. Ví dụ, Elasticsearch
+Với trường đơn ở cấp cao nhất hoặc bên trong object đơn không phải `nested` có mapping số, boolean, `date`, `keyword` hoặc `text` được hỗ trợ,
+connector ưu tiên kiểu trong mapping (kể cả khi giá trị mẫu của trường có thể tìm kiếm đều là `null`). Ví dụ, Elasticsearch
 có thể lập chỉ mục `"02"` thành số `2` cho trường `long`. Trino đọc giá trị
 đã lập chỉ mục thành `BIGINT` và vẫn kiểm tra hình dạng trong `_source`.
 Elasticsearch bỏ qua giá trị không hợp lệ khi bật `ignore_malformed`. Với
 trường đã chọn chế độ này, Trino đọc giá trị bị bỏ qua thành SQL `NULL`.
 Cột `keyword` chứa lẫn số hoặc boolean cũng lấy chuỗi từ doc values khi
-mapping hỗ trợ.
+mapping hỗ trợ, còn trường `text` chấp nhận cả giá trị chuỗi và số trong `_source`.
 
 Các quy tắc gộp sau áp dụng cho phần tử mảng và khi connector không dùng
 kiểu từ mapping. Số chiều mảng phải nhất quán. Nếu gộp được

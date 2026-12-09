@@ -58,7 +58,7 @@ final class ElasticsearchQueryShapeMapping
                     String path = parent.isEmpty() ? field.name() : parent + "." + field.name();
                     boolean object = field.type() instanceof IndexMetadata.ObjectType;
                     boolean mappedScalar = field.inferredMapping()
-                            .map(inferred -> inferred.scalarMode() != IndexMetadata.InferredScalarMode.SOURCE)
+                            .map(inferred -> object ? !field.isArray() && !field.asRawJson() : inferred.scalarMode() != IndexMetadata.InferredScalarMode.SOURCE)
                             .orElse(true);
                     boolean predicateSafe = ancestorPredicateSafe && mappedScalar && safeAcrossIndices(indices, path, object, field, false);
                     boolean shapeSafe = ancestorShapeSafe && mappedScalar && safeAcrossIndices(indices, path, object, field, true);

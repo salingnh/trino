@@ -420,9 +420,19 @@ public class ElasticsearchMetadata
                 };
             }
             if (inferred.scalarMode() != InferredScalarMode.SOURCE) {
-                Set<String> mappedTypes = inferred.scalarMode().usesDocValues()
-                        ? Set.of("INTEGER", "REAL", "STRING", "BOOLEAN")
-                        : (mapping.type().equals(BOOLEAN) ? Set.of("BOOLEAN", "STRING") : Set.of("STRING"));
+                Set<String> mappedTypes;
+                if (inferred.scalarMode().usesDocValues()) {
+                    mappedTypes = Set.of("INTEGER", "REAL", "STRING", "BOOLEAN");
+                }
+                else if (mapping.type().equals(BOOLEAN)) {
+                    mappedTypes = Set.of("BOOLEAN", "STRING");
+                }
+                else if (decodedType instanceof PrimitiveType primitive && primitive.name().equals("text")) {
+                    mappedTypes = Set.of("STRING", "INTEGER", "REAL");
+                }
+                else {
+                    mappedTypes = Set.of("STRING");
+                }
                 return withInferredDecoder(path, mapping, mappedTypes, false, inferred.scalarMode());
             }
             return withInferredDecoder(path, mapping, acceptedTypes, inferred.primitiveType().filter("keyword"::equals).isPresent());
@@ -1653,7 +1663,8 @@ public class ElasticsearchMetadata
                 projectedColumnType,
                 elasticsearchType,
                 decoderDescriptor,
-                supportsPredicates(elasticsearchType, projectedColumnType),
+                supportsPredicates(elasticsearchType, projectedColumnType) ||
+                        (elasticsearchType instanceof ScaledFloatType && decoderDescriptor instanceof InferredValueDecoder.Descriptor inferredDescriptor && inferredDescriptor.scalarMode().usesDocValues()),
                 supportsQueryShapes,
                 predicateMappingSafe,
                 inferred);

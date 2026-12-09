@@ -338,14 +338,14 @@ adding JSON quotes.
 
 ##### Value type conflicts within one index
 
-For top-level scalar fields with supported numeric, boolean, or `date`
-mappings and doc values, the connector prefers the mapped type. For example,
+For scalar fields at the top level or inside non-nested single objects with supported numeric, boolean, `date`, `keyword`, or `text`
+mappings, the connector prefers the mapped type (including queryable scalar fields whose sampled values are all `null`). For example,
 Elasticsearch can index `"02"` as the integer `2` in a `long` field. Trino
 reads the indexed value as `BIGINT` and validates the shape of `_source`.
 When `ignore_malformed` is enabled on a field using this mode, Trino
 reads an ignored value as SQL `NULL`. A `keyword` field with mixed number
 or boolean values can also use its indexed strings when the mapping supports
-this.
+this, and a `text` field accepts string and numeric source values.
 
 The following promotion rules apply to array elements and fields that do
 not use the mapped type. The field must have a consistent array depth. A supported

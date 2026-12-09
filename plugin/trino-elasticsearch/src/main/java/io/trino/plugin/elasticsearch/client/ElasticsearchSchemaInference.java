@@ -244,8 +244,9 @@ final class ElasticsearchSchemaInference
                         validMeta.path(field.name()),
                         "",
                         List.of(),
-                        !copyTargets.contains(field.name()) && !mappings.path("runtime").has(field.name())
-                                && !(boundedKeywords && properties.path(field.name()).path("type").asText().equals("keyword")),
+                        copyTargets,
+                        mappings.path("runtime"),
+                        boundedKeywords,
                         ignoreMalformed))
                 .toList();
         Set<String> sampledIds = new HashSet<>();
@@ -261,7 +262,7 @@ final class ElasticsearchSchemaInference
                 observe(fields, sampledIds, search.apply(queries));
             }
         }
-        return new ObjectType(fields.stream().map(SampleField::resolve).toList());
+        return new ObjectType(fields.stream().map(field -> field.resolve(true)).toList());
     }
 
     static ObjectType merge(List<ObjectType> schemas)
@@ -300,6 +301,18 @@ final class ElasticsearchSchemaInference
         }
 
         int depth = arrayDepth(first);
+        InferredScalarMode mode = first.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE);
+        boolean allTextMappedSource = depth == 0
+                && mode == MAPPED_SOURCE
+                && !observedTypes.isEmpty()
+                && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)
+                && fields.stream().allMatch(field -> !field.asRawJson()
+                && arrayDepth(field) == 0
+                && field.type() instanceof PrimitiveType primitive && primitive.name().equals("text")
+                && field.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE) == MAPPED_SOURCE);
+        if (allTextMappedSource) {
+            return resolved(first, first.type(), depth, Optional.empty(), observedTypes, false, MAPPED_SOURCE);
+        }
         if (observedTypes.size() > 2 || fields.stream().anyMatch(field -> field.asRawJson() || arrayDepth(field) != depth)) {
             return raw(first, observedTypes);
         }
@@ -307,7 +320,6 @@ final class ElasticsearchSchemaInference
             ObjectType children = merge(fields.stream().map(field -> (ObjectType) field.type()).toList());
             return resolved(first, children, depth, Optional.empty(), observedTypes);
         }
-        InferredScalarMode mode = first.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE);
         if (mode != SOURCE && fields.stream().allMatch(field -> field.type().equals(first.type())
                 && field.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE) == mode)) {
             return resolved(first, first.type(), depth, Optional.empty(), observedTypes, false, mode);
@@ -446,11 +458,24 @@ final class ElasticsearchSchemaInference
         private boolean integersFitDouble = true;
         private boolean valuesFitMapping = true;
 
-        SampleField(Field field, JsonNode definition, JsonNode fieldMeta, String parent, List<String> parents, boolean useMapping, boolean ignoreMalformedDefault)
+        SampleField(
+                Field field,
+                JsonNode definition,
+                JsonNode fieldMeta,
+                String parent,
+                List<String> parents,
+                Set<String> copyTargets,
+                JsonNode runtime,
+                boolean boundedKeywords,
+                boolean ignoreMalformedDefault)
         {
             this.field = field;
             this.selfExplicit = hasExplicitOwnDirective(fieldMeta);
             this.rawExplicit = selfExplicit && field.asRawJson();
+            path = parent.isEmpty() ? field.name() : parent + "." + field.name();
+            boolean useMapping = !copyTargets.contains(path)
+                    && !runtime.has(path)
+                    && !(boundedKeywords && definition.path("type").asText().equals("keyword"));
             scalarMode = useMapping ? scalarMode(field, definition, ignoreMalformedDefault) : SOURCE;
             keywordDocValues = scalarMode == MAPPED_SOURCE
                     && field.type() instanceof PrimitiveType primitive && primitive.name().equals("keyword")
@@ -458,13 +483,21 @@ final class ElasticsearchSchemaInference
                     && !definition.has("normalizer");
             queryable = definition.path("enabled").asBoolean(true)
                     && (definition.path("index").asBoolean(true) || definition.path("doc_values").asBoolean(true));
-            path = parent.isEmpty() ? field.name() : parent + "." + field.name();
             nestedPaths = definition.path("type").asText().equals("nested")
                     ? ImmutableList.<String>builder().addAll(parents).add(path).build()
                     : parents;
             if (!rawExplicit && field.type() instanceof ObjectType object) {
                 children = object.fields().stream()
-                        .map(child -> new SampleField(child, definition.path("properties").path(child.name()), fieldMeta.path(child.name()), path, nestedPaths, false, false))
+                        .map(child -> new SampleField(
+                                child,
+                                definition.path("properties").path(child.name()),
+                                fieldMeta.path(child.name()),
+                                path,
+                                nestedPaths,
+                                copyTargets,
+                                runtime,
+                                boundedKeywords,
+                                ignoreMalformedDefault))
                         .toList();
             }
             else {
@@ -555,7 +588,7 @@ final class ElasticsearchSchemaInference
             return query;
         }
 
-        Field resolve()
+        Field resolve(boolean canUseMapping)
         {
             if (rawExplicit) {
                 return field;
@@ -565,13 +598,29 @@ final class ElasticsearchSchemaInference
                     if (children.isEmpty()) {
                         return field;
                     }
-                    return new Field(false, field.isArray(), field.name(), new ObjectType(children.stream().map(SampleField::resolve).toList()));
+                    boolean childUseMapping = canUseMapping && !field.isArray() && nestedPaths.isEmpty();
+                    return new Field(false, field.isArray(), field.name(), new ObjectType(children.stream().map(child -> child.resolve(childUseMapping)).toList()));
                 }
                 return field;
             }
 
+            InferredScalarMode effectiveScalarMode = canUseMapping ? scalarMode : SOURCE;
+            boolean effectiveKeywordDocValues = canUseMapping && keywordDocValues;
             int depth = leafDepths.stream().findFirst().orElse(minimumArrayDepth);
-            if ((!hasValueSample() && minimumArrayDepth == 0) || leafDepths.size() > 1 || minimumArrayDepth > depth || observedTypes.size() > 2) {
+            if (!hasValueSample() && minimumArrayDepth == 0) {
+                if (!(field.type() instanceof ObjectType) && queryable && effectiveScalarMode != SOURCE) {
+                    return resolved(field, field.type(), 0, Optional.empty(), Set.of(), true, effectiveScalarMode);
+                }
+                return raw(field, observedTypes);
+            }
+            if (leafDepths.size() == 1 && depth == 0 && minimumArrayDepth == 0
+                    && effectiveScalarMode == MAPPED_SOURCE
+                    && field.type() instanceof PrimitiveType primitive && primitive.name().equals("text")
+                    && !observedTypes.isEmpty()
+                    && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)) {
+                return resolved(field, field.type(), 0, Optional.empty(), observedTypes, integersFitDouble, MAPPED_SOURCE);
+            }
+            if (leafDepths.size() > 1 || minimumArrayDepth > depth || observedTypes.size() > 2) {
                 return raw(field, observedTypes);
             }
 
@@ -579,19 +628,20 @@ final class ElasticsearchSchemaInference
                 if (children.isEmpty() || (!observedTypes.isEmpty() && !observedTypes.equals(Set.of(JsonNodeType.OBJECT.name())))) {
                     return raw(field, observedTypes);
                 }
-                return resolved(field, new ObjectType(children.stream().map(SampleField::resolve).toList()), depth, Optional.empty(), observedTypes);
+                boolean childUseMapping = canUseMapping && depth == 0 && nestedPaths.isEmpty();
+                return resolved(field, new ObjectType(children.stream().map(child -> child.resolve(childUseMapping)).toList()), depth, Optional.empty(), observedTypes);
             }
 
             if (observedTypes.contains(JsonNodeType.OBJECT.name())) {
                 return raw(field, observedTypes);
             }
 
-            if (depth == 0 && scalarMode != SOURCE && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isScalarValue)) {
-                if (scalarMode.usesDocValues() || observedTypes.equals(Set.of("STRING"))
+            if (depth == 0 && effectiveScalarMode != SOURCE && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isScalarValue)) {
+                if (effectiveScalarMode.usesDocValues() || observedTypes.equals(Set.of("STRING"))
                         || (field.type() instanceof PrimitiveType primitive && primitive.name().equals("boolean") && valuesFitMapping)) {
-                    return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, scalarMode);
+                    return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, effectiveScalarMode);
                 }
-                if (keywordDocValues) {
+                if (effectiveKeywordDocValues) {
                     return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, DOC_VALUES);
                 }
             }
@@ -636,6 +686,14 @@ final class ElasticsearchSchemaInference
     {
         return switch (type) {
             case "INTEGER", "REAL", "STRING", "BOOLEAN" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isTextSourceScalar(String type)
+    {
+        return switch (type) {
+            case "INTEGER", "REAL", "STRING" -> true;
             default -> false;
         };
     }

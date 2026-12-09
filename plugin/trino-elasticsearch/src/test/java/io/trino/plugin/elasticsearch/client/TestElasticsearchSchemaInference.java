@@ -435,6 +435,105 @@ class TestElasticsearchSchemaInference
         assertThat(amount.inferredMapping()).isEmpty();
     }
 
+    @Test
+    void testTextFieldWithMixedStringsAndNumbersAndAllNullMappedScalars()
+            throws Exception
+    {
+        JsonNode mappings = JSON.readTree(
+                """
+                {
+                  "_meta": {
+                    "trino": {
+                      "col": {
+                        "b": {"isArray": true}
+                      }
+                    }
+                  },
+                  "properties": {
+                    "comment": {"type": "text"},
+                    "all_null": {"type": "long"},
+                    "source_only": {"type": "long", "index": false, "doc_values": false},
+                    "col": {
+                      "properties": {
+                        "a": {"type": "long"},
+                        "b": {"type": "double"}
+                      }
+                    },
+                    "nested_col": {
+                      "type": "nested",
+                      "properties": {
+                        "missing": {"type": "long"}
+                      }
+                    }
+                  }
+                }
+                """);
+        var sanitized = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings);
+        ObjectType schema = new ObjectType(List.of(
+                field("comment", "text"),
+                field("all_null", "long"),
+                field("source_only", "long"),
+                new Field(false, false, "col", new ObjectType(List.of(
+                        field("a", "long"),
+                        new Field(false, true, "b", new PrimitiveType("double"))))),
+                new Field(false, false, "nested_col", new ObjectType(List.of(field("missing", "long"))))));
+        ObjectType result = ElasticsearchSchemaInference.infer(
+                schema,
+                JSON.createObjectNode().set("mappings", mappings),
+                sanitized.validMeta(),
+                List.of(
+                        sample("1",
+                                """
+                                {"comment":"hello","all_null":null,"source_only":null,"col":{"a":null,"b":[1.5]},"nested_col":[{"missing":null}]}
+                                """),
+                        sample("2",
+                                """
+                                {"comment":123}
+                                """),
+                        sample("3",
+                                """
+                                {"comment":1.5}
+                                """)),
+                _ -> List.of());
+
+        Field comment = result.fields().get(0);
+        assertThat(comment.asRawJson()).isFalse();
+        assertThat(comment.inferredMapping()).contains(new InferredMapping(0, Optional.empty(), Set.of("INTEGER", "REAL", "STRING"), true, IndexMetadata.InferredScalarMode.MAPPED_SOURCE));
+
+        Field allNull = result.fields().get(1);
+        assertThat(allNull.asRawJson()).isFalse();
+        assertThat(allNull.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.DOC_VALUES);
+
+        Field sourceOnly = result.fields().get(2);
+        assertThat(sourceOnly.asRawJson()).isTrue();
+
+        Field col = result.fields().get(3);
+        assertThat(col.asRawJson()).isFalse();
+        assertThat(col.isArray()).isFalse();
+        Field colA = ((ObjectType) col.type()).fields().get(0);
+        assertThat(colA.asRawJson()).isFalse();
+        assertThat(colA.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.DOC_VALUES);
+        assertThat(((ObjectType) col.type()).fields().get(1).inferredMapping()).isEmpty();
+
+        Field nestedMissing = ((ObjectType) result.fields().get(4).type()).fields().getFirst();
+        assertThat(nestedMissing.asRawJson()).isTrue();
+
+        // Merging two text fields with mixed string/int/real keeps MAPPED_SOURCE instead of raw fallback.
+        ObjectType textA = ElasticsearchSchemaInference.infer(
+                new ObjectType(List.of(field("comment", "text"))),
+                mapping(JSON.readTree("{\"comment\":{\"type\":\"text\"}}")),
+                List.of(sample("1", "{\"comment\":\"hello\"}"), sample("2", "{\"comment\":123}")),
+                _ -> List.of());
+        ObjectType textB = ElasticsearchSchemaInference.infer(
+                new ObjectType(List.of(field("comment", "text"))),
+                mapping(JSON.readTree("{\"comment\":{\"type\":\"text\"}}")),
+                List.of(sample("3", "{\"comment\":1.5}")),
+                _ -> List.of());
+        Field mergedText = ElasticsearchSchemaInference.merge(List.of(textA, textB)).fields().getFirst();
+        assertThat(mergedText.asRawJson()).isFalse();
+        assertThat(mergedText.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.MAPPED_SOURCE);
+    }
+
     private static JsonNode mapping(JsonNode properties)
     {
         return JSON.createObjectNode().set("mappings", JSON.createObjectNode().set("properties", properties));

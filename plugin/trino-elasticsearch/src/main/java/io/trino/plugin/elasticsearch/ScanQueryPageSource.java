@@ -108,9 +108,7 @@ public class ScanQueryPageSource
                                 flattenFields(columns).entrySet().stream()
                                         .filter(entry -> entry.getValue().equals(TIMESTAMP_MILLIS))
                                         .map(entry -> new DocValueField(entry.getKey())),
-                                columns.stream()
-                                        .filter(column -> column.decoderDescriptor() instanceof InferredValueDecoder.Descriptor inferred && inferred.scalarMode().usesDocValues())
-                                        .map(column -> new DocValueField(column.name(), column.type().equals(TIMESTAMP_MILLIS) ? Optional.of("epoch_millis") : Optional.empty()))))
+                                collectInferredDocValueFields(columns).stream()))
                 .distinct()
                 .collect(toImmutableList());
 
@@ -285,6 +283,32 @@ public class ScanQueryPageSource
         }
         else {
             result.put(fieldName, type);
+        }
+    }
+
+    private static List<DocValueField> collectInferredDocValueFields(List<ElasticsearchColumnHandle> columns)
+    {
+        ImmutableList.Builder<DocValueField> result = ImmutableList.builder();
+        for (ElasticsearchColumnHandle column : columns) {
+            collectInferredDocValueFields(result, column.name(), column.type(), column.decoderDescriptor());
+        }
+        return result.build();
+    }
+
+    private static void collectInferredDocValueFields(ImmutableList.Builder<DocValueField> result, String fieldName, Type type, DecoderDescriptor decoder)
+    {
+        if (decoder instanceof InferredValueDecoder.Descriptor inferred) {
+            if (inferred.scalarMode().usesDocValues()) {
+                result.add(new DocValueField(fieldName, type.equals(TIMESTAMP_MILLIS) ? Optional.of("epoch_millis") : Optional.empty()));
+            }
+            return;
+        }
+        if (type instanceof RowType rowType && decoder instanceof RowDecoder.Descriptor rowDecoder) {
+            List<RowType.Field> fields = rowType.getFields();
+            List<RowDecoder.NameAndDescriptor> descriptors = rowDecoder.getFields();
+            for (int i = 0; i < fields.size(); i++) {
+                collectInferredDocValueFields(result, appendPath(fieldName, fields.get(i).getName().orElseThrow()), fields.get(i).getType(), descriptors.get(i).getDescriptor());
+            }
         }
     }
 
