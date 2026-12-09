@@ -609,7 +609,8 @@ final class ElasticsearchSchemaInference
             int depth = leafDepths.stream().findFirst().orElse(minimumArrayDepth);
             if (!hasValueSample() && minimumArrayDepth == 0) {
                 if (!(field.type() instanceof ObjectType) && queryable && effectiveScalarMode != SOURCE) {
-                    return resolved(field, field.type(), 0, Optional.empty(), Set.of(), true, effectiveScalarMode);
+                    InferredScalarMode resolvedMode = effectiveKeywordDocValues ? DOC_VALUES : effectiveScalarMode;
+                    return resolved(field, field.type(), 0, Optional.empty(), Set.of(), true, resolvedMode);
                 }
                 return raw(field, observedTypes);
             }

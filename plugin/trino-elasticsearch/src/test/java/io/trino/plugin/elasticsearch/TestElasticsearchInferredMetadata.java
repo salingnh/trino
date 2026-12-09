@@ -463,10 +463,13 @@ class TestElasticsearchInferredMetadata
             assertThat(table).isNotNull();
             Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
             ElasticsearchColumnHandle comment = (ElasticsearchColumnHandle) columns.get("comment");
+            ElasticsearchColumnHandle nullKeyword = (ElasticsearchColumnHandle) columns.get("null_keyword");
             ElasticsearchColumnHandle textWithKeyword = (ElasticsearchColumnHandle) columns.get("text_kw");
             ElasticsearchColumnHandle col = (ElasticsearchColumnHandle) columns.get("col");
             assertThat(comment.inferred()).isTrue();
             assertThat(comment.type()).isEqualTo(VARCHAR);
+            assertThat(nullKeyword.inferred()).isTrue();
+            assertThat(nullKeyword.type()).isEqualTo(VARCHAR);
             assertThat(textWithKeyword.inferred()).isTrue();
             assertThat(textWithKeyword.type()).isEqualTo(VARCHAR);
             assertThat(textWithKeyword.supportsPredicates()).isTrue();
@@ -486,11 +489,14 @@ class TestElasticsearchInferredMetadata
                     projection.getHandle(),
                     new Constraint(TupleDomain.withColumnDomains(Map.of(colA, Domain.notNull(BIGINT))))).orElseThrow();
             assertThat(filtered.getRemainingFilter().isAll()).isTrue();
-            Page page = server.readDocuments((ElasticsearchTableHandle) filtered.getHandle(), List.of(comment, colA), "text_null");
+            Page page = server.readDocuments((ElasticsearchTableHandle) filtered.getHandle(), List.of(comment, colA, nullKeyword), "text_null");
             assertThat(page.getPositionCount()).isEqualTo(2);
             assertThat(VARCHAR.getSlice(page.getBlock(0), 0).toStringUtf8()).isEqualTo("123");
             assertThat(VARCHAR.getSlice(page.getBlock(0), 1).toStringUtf8()).isEqualTo("1.5");
             assertThat(page.getBlock(1).isNull(0)).isTrue();
+            assertThat(VARCHAR.getSlice(page.getBlock(2), 0).toStringUtf8()).isEqualTo("32");
+            assertThat(page.getBlock(2).isNull(1)).isTrue();
+            assertThat(server.scanRequests.getLast().path("docvalue_fields").toString()).isEqualTo("[\"col.a\",\"null_keyword\"]");
             assertThat(server.scanRequests.getLast().path("query").toString()).contains("\"exists\"", "\"col.a\"");
 
             server.textNullMode.set(1);
@@ -608,6 +614,7 @@ class TestElasticsearchInferredMetadata
                         case "/text_null", "/text_null/_mappings" -> """
                                                                      {"text_null":{"settings":{"index.uuid":"text_null"},"mappings":{"_meta":{"trino":{"col":{"b":{"isArray":true}}}},"properties":{
                                                                        "comment":{"type":"text"},
+                                                                       "null_keyword":{"type":"keyword"},
                                                                        "text_kw":{"type":"text","fields":{"keyword":{"type":"keyword"}}},
                                                                        "col":{"properties":{"a":{"type":"long"},"b":{"type":"double"}}}
                                                                      }}}}
@@ -631,7 +638,7 @@ class TestElasticsearchInferredMetadata
                                               """;
                                     default -> """
                                                {"hits":{"hits":[
-                                                 {"_id":"4","_source":{"comment":123,"text_kw":"ok","col":{"a":null,"b":[null,0.5]}}},
+                                                 {"_id":"4","fields":{"null_keyword":["32"]},"_source":{"comment":123,"null_keyword":32,"text_kw":"ok","col":{"a":null,"b":[null,0.5]}}},
                                                  {"_id":"5","_source":{"comment":1.5,"text_kw":"ok2","col":{"a":null,"b":[0.5]}}}
                                                ]}}
                                                """;
@@ -651,6 +658,12 @@ class TestElasticsearchInferredMetadata
                                   {"hits":{"hits":[]}}
                                   """;
                         }
+                        case "/text_null/_msearch" -> """
+                                                      {"responses":[
+                                                        {"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[]}},
+                                                        {"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[]}}
+                                                      ]}
+                                                      """;
                         case "/events/_search" -> {
                             JsonNode request = JSON.readTree(exchange.getRequestBody());
                             if (request.path("size").asInt(-1) == 0) {

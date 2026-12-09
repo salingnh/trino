@@ -452,6 +452,7 @@ class TestElasticsearchSchemaInference
                   "properties": {
                     "comment": {"type": "text"},
                     "all_null": {"type": "long"},
+                    "all_null_keyword": {"type": "keyword"},
                     "source_only": {"type": "long", "index": false, "doc_values": false},
                     "col": {
                       "properties": {
@@ -472,6 +473,7 @@ class TestElasticsearchSchemaInference
         ObjectType schema = new ObjectType(List.of(
                 field("comment", "text"),
                 field("all_null", "long"),
+                field("all_null_keyword", "keyword"),
                 field("source_only", "long"),
                 new Field(false, false, "col", new ObjectType(List.of(
                         field("a", "long"),
@@ -504,10 +506,14 @@ class TestElasticsearchSchemaInference
         assertThat(allNull.asRawJson()).isFalse();
         assertThat(allNull.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.DOC_VALUES);
 
-        Field sourceOnly = result.fields().get(2);
+        Field allNullKeyword = result.fields().get(2);
+        assertThat(allNullKeyword.asRawJson()).isFalse();
+        assertThat(allNullKeyword.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.DOC_VALUES);
+
+        Field sourceOnly = result.fields().get(3);
         assertThat(sourceOnly.asRawJson()).isTrue();
 
-        Field col = result.fields().get(3);
+        Field col = result.fields().get(4);
         assertThat(col.asRawJson()).isFalse();
         assertThat(col.isArray()).isFalse();
         Field colA = ((ObjectType) col.type()).fields().get(0);
@@ -515,7 +521,7 @@ class TestElasticsearchSchemaInference
         assertThat(colA.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.DOC_VALUES);
         assertThat(((ObjectType) col.type()).fields().get(1).inferredMapping()).isEmpty();
 
-        Field nestedMissing = ((ObjectType) result.fields().get(4).type()).fields().getFirst();
+        Field nestedMissing = ((ObjectType) result.fields().get(5).type()).fields().getFirst();
         assertThat(nestedMissing.asRawJson()).isTrue();
 
         // Merging two text fields with mixed string/int/real keeps MAPPED_SOURCE instead of raw fallback.
