@@ -308,7 +308,7 @@ final class ElasticsearchSchemaInference
                 && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)
                 && fields.stream().allMatch(field -> !field.asRawJson()
                 && arrayDepth(field) == 0
-                && field.type() instanceof PrimitiveType primitive && primitive.name().equals("text")
+                && isAnalyzedTextOnly(field.type())
                 && field.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE) == MAPPED_SOURCE);
         if (allTextMappedSource) {
             return resolved(first, first.type(), depth, Optional.empty(), observedTypes, false, MAPPED_SOURCE);
@@ -615,7 +615,7 @@ final class ElasticsearchSchemaInference
             }
             if (leafDepths.size() == 1 && depth == 0 && minimumArrayDepth == 0
                     && effectiveScalarMode == MAPPED_SOURCE
-                    && field.type() instanceof PrimitiveType primitive && primitive.name().equals("text")
+                    && isAnalyzedTextOnly(field.type())
                     && !observedTypes.isEmpty()
                     && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)) {
                 return resolved(field, field.type(), 0, Optional.empty(), observedTypes, integersFitDouble, MAPPED_SOURCE);
@@ -688,6 +688,11 @@ final class ElasticsearchSchemaInference
             case "INTEGER", "REAL", "STRING", "BOOLEAN" -> true;
             default -> false;
         };
+    }
+
+    private static boolean isAnalyzedTextOnly(IndexMetadata.Type type)
+    {
+        return type instanceof PrimitiveType primitive && primitive.name().equals("text") && primitive.keyword().isEmpty();
     }
 
     private static boolean isTextSourceScalar(String type)

@@ -338,14 +338,17 @@ adding JSON quotes.
 
 ##### Value type conflicts within one index
 
-For scalar fields at the top level or inside non-nested single objects with supported numeric, boolean, `date`, `keyword`, or `text`
-mappings, the connector prefers the mapped type (including queryable scalar fields whose sampled values are all `null`). For example,
+For queryable scalar fields at the top level or inside non-nested single objects
+with doc values and supported numeric, boolean, or `date` mappings, the
+connector prefers the mapped type (including when sampled values are all
+`null`). For example,
 Elasticsearch can index `"02"` as the integer `2` in a `long` field. Trino
 reads the indexed value as `BIGINT` and validates the shape of `_source`.
 When `ignore_malformed` is enabled on a field using this mode, Trino
 reads an ignored value as SQL `NULL`. A `keyword` field with mixed number
 or boolean values can also use its indexed strings when the mapping supports
-this, and a `text` field accepts string and numeric source values.
+this, and a pure `text` field without an active `keyword` subfield accepts
+string and numeric source values.
 
 The following promotion rules apply to array elements and fields that do
 not use the mapped type. The field must have a consistent array depth. A supported
@@ -389,7 +392,7 @@ when no such rule applies.
 | Different array depths across documents or within one array | `["29"]` and `[["30"]]`, or `["29", ["30"]]` | Raw JSON for the field. |
 | Consistent array depth | `[["29", "30"]]` and `[["31"]]` | Keep the array depth. In this example the type is `ARRAY(ARRAY(VARCHAR))`. |
 | Objects with mapped child fields at the same depth | `{"name": "An"}` and `{"age": 28}` under an object mapping that defines both children | Infer each child separately. The object becomes `ROW`, wrapped in `ARRAY` at each observed array level. Missing children read as SQL `NULL`. |
-| Shape still unknown after sampling, or an object with no mapped child fields | Only missing or `null` values, or an empty object whose mapping has no children | Raw JSON for the field. |
+| Shape still unknown after sampling, or an object with no mapped child fields | Only missing or `null` values in a non-queryable field, inside an array or `nested` object, or on an unsupported mapping; or an empty object whose mapping has no children | Raw JSON for the field. |
 
 Fallback applies at the conflicting field. If `users` is an array of
 objects and only `users.city` mixes strings and arrays, `users` stays an

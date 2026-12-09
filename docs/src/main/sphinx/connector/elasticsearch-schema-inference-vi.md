@@ -316,14 +316,15 @@ nháy JSON.
 
 ##### Xung đột kiểu giá trị trong cùng một index
 
-Với trường đơn ở cấp cao nhất hoặc bên trong object đơn không phải `nested` có mapping số, boolean, `date`, `keyword` hoặc `text` được hỗ trợ,
-connector ưu tiên kiểu trong mapping (kể cả khi giá trị mẫu của trường có thể tìm kiếm đều là `null`). Ví dụ, Elasticsearch
+Với trường đơn có thể tìm kiếm ở cấp cao nhất hoặc bên trong object đơn không phải `nested`
+có doc values và mapping số, boolean hoặc `date` được hỗ trợ, connector ưu tiên kiểu
+trong mapping (kể cả khi giá trị mẫu đều là `null`). Ví dụ, Elasticsearch
 có thể lập chỉ mục `"02"` thành số `2` cho trường `long`. Trino đọc giá trị
 đã lập chỉ mục thành `BIGINT` và vẫn kiểm tra hình dạng trong `_source`.
 Elasticsearch bỏ qua giá trị không hợp lệ khi bật `ignore_malformed`. Với
 trường đã chọn chế độ này, Trino đọc giá trị bị bỏ qua thành SQL `NULL`.
 Cột `keyword` chứa lẫn số hoặc boolean cũng lấy chuỗi từ doc values khi
-mapping hỗ trợ, còn trường `text` chấp nhận cả giá trị chuỗi và số trong `_source`.
+mapping hỗ trợ, còn trường `text` thuần (không dùng trường con `keyword` để đẩy lọc chính xác) chấp nhận cả giá trị chuỗi và số trong `_source`.
 
 Các quy tắc gộp sau áp dụng cho phần tử mảng và khi connector không dùng
 kiểu từ mapping. Số chiều mảng phải nhất quán. Nếu gộp được
@@ -365,7 +366,7 @@ hoặc `BOOLEAN` cho boolean. Các trường hợp còn lại dùng JSON thô.
 | Số chiều khác nhau giữa các document hoặc trong cùng một mảng | `["29"]` và `[["30"]]`, hoặc `["29", ["30"]]` | JSON thô cho cả trường. |
 | Mảng có số chiều nhất quán | `[["29", "30"]]` và `[["31"]]` | Giữ số chiều mảng. Ví dụ này cho `ARRAY(ARRAY(VARCHAR))`. |
 | Các object ở cùng độ sâu có trường con trong mapping | `{"name": "An"}` và `{"age": 28}` với mapping object có cả hai trường con | Suy luận riêng từng trường con. Object thành `ROW` và được bọc `ARRAY` theo số chiều quan sát. Trường con bị thiếu trả SQL `NULL`. |
-| Chưa xác định được hình dạng hoặc mapping object thiếu trường con | Chỉ gặp giá trị thiếu hoặc `null`, hoặc object rỗng có mapping thiếu trường con | JSON thô cho cả trường. |
+| Chưa xác định được hình dạng hoặc mapping object thiếu trường con | Chỉ gặp giá trị thiếu hoặc `null` ở trường không thể tìm kiếm, trong mảng hoặc object `nested`, hoặc mapping không được hỗ trợ; hoặc object rỗng có mapping thiếu trường con | JSON thô cho cả trường. |
 
 JSON thô chỉ áp dụng tại trường bị xung đột. Nếu `users` là mảng object
 và chỉ `users.city` có cả chuỗi lẫn mảng, `users` vẫn là

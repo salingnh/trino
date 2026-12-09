@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.airlift.slice.Slices.utf8Slice;
@@ -458,14 +459,17 @@ class TestElasticsearchInferredMetadata
             throws Exception
     {
         try (Server server = new Server(true)) {
-            server.eventsMeta.set("\"_meta\":{\"trino\":{\"col\":{\"b\":{\"isArray\":true}}}}, ");
             var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "text_null"), Optional.empty(), Optional.empty());
             assertThat(table).isNotNull();
             Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
             ElasticsearchColumnHandle comment = (ElasticsearchColumnHandle) columns.get("comment");
+            ElasticsearchColumnHandle textWithKeyword = (ElasticsearchColumnHandle) columns.get("text_kw");
             ElasticsearchColumnHandle col = (ElasticsearchColumnHandle) columns.get("col");
             assertThat(comment.inferred()).isTrue();
             assertThat(comment.type()).isEqualTo(VARCHAR);
+            assertThat(textWithKeyword.inferred()).isTrue();
+            assertThat(textWithKeyword.type()).isEqualTo(VARCHAR);
+            assertThat(textWithKeyword.supportsPredicates()).isTrue();
 
             var projection = server.metadata.applyProjection(
                     server.session,
@@ -489,10 +493,25 @@ class TestElasticsearchInferredMetadata
             assertThat(page.getBlock(1).isNull(0)).isTrue();
             assertThat(server.scanRequests.getLast().path("query").toString()).contains("\"exists\"", "\"col.a\"");
 
-            server.drift.set(true);
+            server.textNullMode.set(1);
             TrinoException failure = catchThrowableOfType(TrinoException.class, () -> server.readDocuments(table, List.of(comment), "text_null"));
             assertThat(failure.getErrorCode()).isEqualTo(TYPE_MISMATCH.toErrorCode());
             assertThat(failure).hasMessageContainingAll("text_null", "comment", "ARRAY");
+
+            server.textNullMode.set(2);
+            TrinoException rowChildFailure = catchThrowableOfType(TrinoException.class, () -> server.readDocuments(table, List.of(col), "text_null"));
+            assertThat(rowChildFailure.getErrorCode()).isEqualTo(TYPE_MISMATCH.toErrorCode());
+            assertThat(rowChildFailure).hasMessageContainingAll("text_null", "col.a", "ARRAY");
+
+            server.textNullMode.set(3);
+            TrinoException rowArrayFailure = catchThrowableOfType(TrinoException.class, () -> server.readDocuments(table, List.of(col), "text_null"));
+            assertThat(rowArrayFailure.getErrorCode()).isEqualTo(TYPE_MISMATCH.toErrorCode());
+            assertThat(rowArrayFailure).hasMessageContainingAll("text_null", "col", "ROW");
+
+            server.textNullMode.set(4);
+            TrinoException keywordSubfieldNumericFailure = catchThrowableOfType(TrinoException.class, () -> server.readDocuments(table, List.of(textWithKeyword), "text_null"));
+            assertThat(keywordSubfieldNumericFailure.getErrorCode()).isEqualTo(TYPE_MISMATCH.toErrorCode());
+            assertThat(keywordSubfieldNumericFailure).hasMessageContainingAll("text_null", "text_kw", "REAL");
         }
     }
 
@@ -509,6 +528,7 @@ class TestElasticsearchInferredMetadata
         private final AtomicReference<String> emptyMeta = new AtomicReference<>("");
         private final AtomicBoolean drift = new AtomicBoolean();
         private final AtomicBoolean scalarDrift = new AtomicBoolean();
+        private final AtomicInteger textNullMode = new AtomicInteger();
         private final AtomicBoolean msearchFail = new AtomicBoolean();
         private final List<JsonNode> samples = new CopyOnWriteArrayList<>();
         private final List<String> msearchQueries = new CopyOnWriteArrayList<>();
@@ -588,6 +608,7 @@ class TestElasticsearchInferredMetadata
                         case "/text_null", "/text_null/_mappings" -> """
                                                                      {"text_null":{"settings":{"index.uuid":"text_null"},"mappings":{"_meta":{"trino":{"col":{"b":{"isArray":true}}}},"properties":{
                                                                        "comment":{"type":"text"},
+                                                                       "text_kw":{"type":"text","fields":{"keyword":{"type":"keyword"}}},
                                                                        "col":{"properties":{"a":{"type":"long"},"b":{"type":"double"}}}
                                                                      }}}}
                                                                      """;
@@ -595,19 +616,33 @@ class TestElasticsearchInferredMetadata
                             JsonNode request = JSON.readTree(exchange.getRequestBody());
                             if (exchange.getRequestURI().getRawQuery() != null && exchange.getRequestURI().getRawQuery().contains("scroll=")) {
                                 scanRequests.add(request);
-                                yield """
-                                      {"hits":{"hits":[
-                                        {"_id":"4","_source":{"comment":%s,"col":{"a":null,"b":[null,0.5]}}},
-                                        {"_id":"5","_source":{"comment":1.5,"col":{"a":null,"b":[0.5]}}}
-                                      ]}}
-                                      """.formatted(drift.get() ? "[\"bad\"]" : "123");
+                                yield switch (textNullMode.get()) {
+                                    case 1 -> """
+                                              {"hits":{"hits":[{"_id":"4","_source":{"comment":["bad"]}}]}}
+                                              """;
+                                    case 2 -> """
+                                              {"hits":{"hits":[{"_id":"4","_source":{"col":{"a":["bad"],"b":[0.5]}}}]}}
+                                              """;
+                                    case 3 -> """
+                                              {"hits":{"hits":[{"_id":"4","_source":{"col":[{"a":1,"b":[0.5]}]}}]}}
+                                              """;
+                                    case 4 -> """
+                                              {"hits":{"hits":[{"_id":"4","_source":{"text_kw":1.5}}]}}
+                                              """;
+                                    default -> """
+                                               {"hits":{"hits":[
+                                                 {"_id":"4","_source":{"comment":123,"text_kw":"ok","col":{"a":null,"b":[null,0.5]}}},
+                                                 {"_id":"5","_source":{"comment":1.5,"text_kw":"ok2","col":{"a":null,"b":[0.5]}}}
+                                               ]}}
+                                               """;
+                                };
                             }
                             samples.add(request);
                             if (request.path("query").has("match_all")) {
                                 yield """
                                       {"hits":{"hits":[
-                                        {"_id":"1","_source":{"comment":"hello","col":{"a":null,"b":[null,0.5]}}},
-                                        {"_id":"2","_source":{"comment":123,"col":{"a":null,"b":[0.5]}}},
+                                        {"_id":"1","_source":{"comment":"hello","text_kw":"ok","col":{"a":null,"b":[null,0.5]}}},
+                                        {"_id":"2","_source":{"comment":123,"text_kw":"ok2","col":{"a":null,"b":[0.5]}}},
                                         {"_id":"3","_source":{"comment":1.5}}
                                       ]}}
                                       """;

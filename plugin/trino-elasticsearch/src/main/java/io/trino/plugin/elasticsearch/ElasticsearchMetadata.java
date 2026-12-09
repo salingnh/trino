@@ -335,8 +335,7 @@ public class ElasticsearchMetadata
                     converted.type(),
                     field.type(),
                     converted.decoderDescriptor(),
-                    supportsPredicates(field.type(), converted.type) ||
-                            (field.type() instanceof ScaledFloatType && field.inferredMapping().map(mapping -> mapping.scalarMode().usesDocValues()).orElse(false)),
+                    supportsPredicates(field.type(), converted.type, converted.decoderDescriptor()),
                     field.supportsQueryShapes(),
                     field.predicateMappingSafe(),
                     hasInferredField(field)));
@@ -427,7 +426,7 @@ public class ElasticsearchMetadata
                 else if (mapping.type().equals(BOOLEAN)) {
                     mappedTypes = Set.of("BOOLEAN", "STRING");
                 }
-                else if (decodedType instanceof PrimitiveType primitive && primitive.name().equals("text")) {
+                else if (decodedType instanceof PrimitiveType primitive && primitive.name().equals("text") && primitive.keyword().isEmpty()) {
                     mappedTypes = Set.of("STRING", "INTEGER", "REAL");
                 }
                 else {
@@ -1663,8 +1662,7 @@ public class ElasticsearchMetadata
                 projectedColumnType,
                 elasticsearchType,
                 decoderDescriptor,
-                supportsPredicates(elasticsearchType, projectedColumnType) ||
-                        (elasticsearchType instanceof ScaledFloatType && decoderDescriptor instanceof InferredValueDecoder.Descriptor inferredDescriptor && inferredDescriptor.scalarMode().usesDocValues()),
+                supportsPredicates(elasticsearchType, projectedColumnType, decoderDescriptor),
                 supportsQueryShapes,
                 predicateMappingSafe,
                 inferred);
@@ -1680,6 +1678,14 @@ public class ElasticsearchMetadata
         ConnectorTableHandle tableHandle = rawQueryFunctionHandle.getTableHandle();
         List<ColumnHandle> columnHandles = ImmutableList.copyOf(getColumnHandles(session, tableHandle).values());
         return Optional.of(new TableFunctionApplicationResult<>(tableHandle, columnHandles));
+    }
+
+    private static boolean supportsPredicates(IndexMetadata.Type type, Type trinoType, DecoderDescriptor decoderDescriptor)
+    {
+        return supportsPredicates(type, trinoType)
+                || (type instanceof ScaledFloatType
+                && decoderDescriptor instanceof InferredValueDecoder.Descriptor inferred
+                && inferred.scalarMode().usesDocValues());
     }
 
     private static boolean supportsPredicates(IndexMetadata.Type type, Type trinoType)

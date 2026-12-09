@@ -532,6 +532,19 @@ class TestElasticsearchSchemaInference
         Field mergedText = ElasticsearchSchemaInference.merge(List.of(textA, textB)).fields().getFirst();
         assertThat(mergedText.asRawJson()).isFalse();
         assertThat(mergedText.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.MAPPED_SOURCE);
+
+        // Text fields with an active keyword subfield cannot keep MAPPED_SOURCE across numeric values because exact
+        // .keyword pushdown stores raw JSON strings while source Number.toString() can differ.
+        Field textKwField = new Field(false, false, "text_kw", new PrimitiveType("text", Optional.of("keyword"), true, true, true));
+        ObjectType textKw = ElasticsearchSchemaInference.infer(
+                new ObjectType(List.of(textKwField)),
+                mapping(JSON.readTree("{\"text_kw\":{\"type\":\"text\",\"fields\":{\"keyword\":{\"type\":\"keyword\"}}}}")),
+                List.of(sample("1", "{\"text_kw\":\"ok\"}"), sample("2", "{\"text_kw\":1.5}")),
+                _ -> List.of());
+        Field resolvedTextKw = textKw.fields().getFirst();
+        assertThat(resolvedTextKw.asRawJson()).isFalse();
+        assertThat(resolvedTextKw.inferredMapping().orElseThrow().scalarMode()).isEqualTo(IndexMetadata.InferredScalarMode.SOURCE);
+        assertThat(resolvedTextKw.inferredMapping().orElseThrow().primitiveType()).contains("keyword");
     }
 
     private static JsonNode mapping(JsonNode properties)
