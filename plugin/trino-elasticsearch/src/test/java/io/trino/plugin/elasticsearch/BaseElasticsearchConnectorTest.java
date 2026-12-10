@@ -237,7 +237,7 @@ public abstract class BaseElasticsearchConnectorTest
                 {
                     "settings": {"index.mapping.ignore_malformed": true},
                     "mappings": {
-                        "_meta": {"trino": {"id": {"isArray": false}}},
+                        "_meta": {"trino": {"id": {"isArray": false}, "value": {"isArray": false}, "safe_value": {"isArray": false}, "other_keyword": {"isArray": false}, "row": {"isArray": false, "value": {"isArray": false}}}},
                         "properties": {
                             "id": {"type": "long", "ignore_malformed": false},
                             "value": {"type": "long"},
@@ -335,7 +335,7 @@ public abstract class BaseElasticsearchConnectorTest
         Request create = new Request("PUT", "/" + name);
         create.setJsonEntity(
                 """
-                {"settings":{"number_of_shards":3},"mappings":{"_meta":{"trino":{"b":{"isArray":false}}},"properties":{
+                {"settings":{"number_of_shards":3},"mappings":{"_meta":{"trino":{"b":{"isArray":false},"s":{"isArray":false},"i":{"isArray":false},"l":{"isArray":false},"ts":{"isArray":false},"flag":{"isArray":false},"agg_0":{"isArray":false}}},"properties":{
                   "b":{"type":"byte"},"s":{"type":"short"},"i":{"type":"integer"},"l":{"type":"long"},
                   "ts":{"type":"date"},"flag":{"type":"boolean"},"agg_0":{"type":"long"}}}}
                 """);
@@ -1763,7 +1763,7 @@ public abstract class BaseElasticsearchConnectorTest
         String mappings =
                 """
                 {
-                  "_meta": {"trino": {"long_column": {"isArray": false}}},
+                  "_meta": {"trino": {"long_column": {"isArray": false}, "unsupported_type": {"isArray": false}}},
                   "properties": {
                     "long_column":      { "type": "long" },
                     "unsupported_type": { "type": "completion"}
@@ -1904,7 +1904,7 @@ public abstract class BaseElasticsearchConnectorTest
             throws IOException
     {
         String indexName = "scaled_float_query_shapes";
-        createIndex(indexName, "{\"_meta\":{\"trino\":{\"id\":{\"isArray\":false}}},\"properties\":{\"amount\":{\"type\":\"scaled_float\",\"scaling_factor\":10},\"id\":{\"type\":\"integer\"}}}");
+        createIndex(indexName, "{\"_meta\":{\"trino\":{\"amount\":{\"isArray\":false},\"id\":{\"isArray\":false}}},\"properties\":{\"amount\":{\"type\":\"scaled_float\",\"scaling_factor\":10},\"id\":{\"type\":\"integer\"}}}");
         try {
             // Distinct source values collapse to the same doc value (2.3). A second sort key makes
             // remote TopN select the wrong row deterministically, even if Trino sorts the result again.
@@ -1940,7 +1940,7 @@ public abstract class BaseElasticsearchConnectorTest
         String mappings =
                 """
                 {
-                  "_meta": {"trino": {"text_column": {"isArray": false}}},
+                  "_meta": {"trino": {"text_column": {"isArray": false}, "scaled_float_column": {"isArray": false}}},
                   "properties": {
                     "text_column":         { "type": "text" },
                     "scaled_float_column": { "type": "scaled_float", "scaling_factor": 100 }

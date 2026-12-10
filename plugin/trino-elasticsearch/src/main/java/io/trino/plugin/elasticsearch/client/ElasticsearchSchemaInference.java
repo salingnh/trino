@@ -16,7 +16,6 @@ package io.trino.plugin.elasticsearch.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
@@ -49,80 +48,187 @@ final class ElasticsearchSchemaInference
 
     private ElasticsearchSchemaInference() {}
 
+    record ExplicitMetadata(ObjectNode validMeta, List<String> invalidPaths) {}
+
     static boolean needsInference(JsonNode mappings)
     {
-        return mappings.path("properties").isObject() && validExplicitMetadata(mappings).isEmpty();
+        return needsInference(mappings, sanitizeExplicitMetadata(mappings).validMeta());
     }
 
-    static Optional<JsonNode> validExplicitMetadata(JsonNode mappings)
+    static boolean needsInference(JsonNode mappings, JsonNode validMeta)
+    {
+        JsonNode properties = mappings.path("properties");
+        return properties.isObject() && objectNeedsInference(properties, validMeta);
+    }
+
+    static ExplicitMetadata sanitizeExplicitMetadata(JsonNode mappings)
     {
         JsonNode properties = mappings.path("properties");
         JsonNode metadata = mappings.path("_meta");
+        ObjectNode validMeta = instance.objectNode();
         if (!properties.isObject() || !metadata.isObject()) {
-            return Optional.empty();
+            return new ExplicitMetadata(validMeta, List.of());
         }
+        String metaKey = "trino";
         JsonNode candidate = metadata.path("trino");
         if (candidate.isMissingNode() || candidate.isNull()) {
+            metaKey = "presto";
             candidate = metadata.path("presto");
         }
-        if (candidate.isMissingNode() || candidate.isNull() || !isValidExplicitMetadata(candidate, properties)) {
-            return Optional.empty();
+        if (candidate.isMissingNode() || candidate.isNull()) {
+            return new ExplicitMetadata(validMeta, List.of());
         }
-        return Optional.of(candidate);
-    }
-
-    static boolean hasExplicitMetadataKey(JsonNode mappings)
-    {
-        JsonNode metadata = mappings.path("_meta");
-        return metadata.isObject() && (metadata.has("trino") || metadata.has("presto"));
-    }
-
-    private static boolean isValidExplicitMetadata(JsonNode meta, JsonNode properties)
-    {
-        if (!meta.isObject() || meta.isEmpty() || !properties.isObject()) {
-            return false;
+        List<String> invalidPaths = new ArrayList<>();
+        if (!candidate.isObject() || candidate.isEmpty()) {
+            invalidPaths.add("_meta." + metaKey);
+            return new ExplicitMetadata(validMeta, List.copyOf(invalidPaths));
         }
-        for (Map.Entry<String, JsonNode> entry : meta.properties()) {
+        for (Map.Entry<String, JsonNode> entry : candidate.properties()) {
             String name = entry.getKey();
-            if (name.isEmpty() || !properties.has(name) || !isValidFieldMetadata(entry.getValue(), properties.get(name))) {
-                return false;
+            if (name.isEmpty()) {
+                invalidPaths.add("\"\"");
+                continue;
+            }
+            if (!properties.has(name)) {
+                invalidPaths.add(name);
+                continue;
+            }
+            sanitizeFieldMetadata(name, entry.getValue(), properties.get(name), invalidPaths)
+                    .ifPresent(sanitized -> validMeta.set(name, sanitized));
+        }
+        return new ExplicitMetadata(validMeta, List.copyOf(invalidPaths));
+    }
+
+    static boolean hasExplicitOwnDirective(JsonNode metaNode)
+    {
+        return metaNode != null
+                && metaNode.isObject()
+                && (metaNode.path("isArray").isBoolean() || metaNode.path("asRawJson").isBoolean());
+    }
+
+    private static boolean objectNeedsInference(JsonNode properties, JsonNode validMeta)
+    {
+        for (Map.Entry<String, JsonNode> entry : properties.properties()) {
+            String name = entry.getKey();
+            JsonNode definition = entry.getValue();
+            JsonNode fieldMeta = validMeta.path(name);
+            if (fieldMeta.path("asRawJson").asBoolean(false)) {
+                continue;
+            }
+            if (!hasExplicitOwnDirective(fieldMeta)) {
+                return true;
+            }
+            String fieldType = "object";
+            if (definition.has("type")) {
+                fieldType = definition.get("type").asText();
+            }
+            if ((fieldType.equals("object") || fieldType.equals("nested")) && definition.path("properties").isObject()) {
+                if (objectNeedsInference(definition.path("properties"), fieldMeta)) {
+                    return true;
+                }
             }
         }
-        return true;
+        return false;
     }
 
-    private static boolean isValidFieldMetadata(JsonNode fieldMeta, JsonNode fieldDefinition)
+    private static Optional<ObjectNode> sanitizeFieldMetadata(String path, JsonNode fieldMeta, JsonNode fieldDefinition, List<String> invalidPaths)
     {
         if (!fieldMeta.isObject() || fieldMeta.isEmpty()) {
-            return false;
+            invalidPaths.add(path);
+            return Optional.empty();
         }
         String fieldType = "object";
         if (fieldDefinition.has("type")) {
             fieldType = fieldDefinition.get("type").asText();
         }
-        JsonNode childProperties = NullNode.getInstance();
-        if (fieldType.equals("object") || fieldType.equals("nested")) {
-            childProperties = fieldDefinition.path("properties");
+        boolean isObjectField = fieldType.equals("object") || fieldType.equals("nested");
+        if (!isObjectField) {
+            ObjectNode sanitized = instance.objectNode();
+            for (Map.Entry<String, JsonNode> entry : fieldMeta.properties()) {
+                String key = entry.getKey();
+                JsonNode value = entry.getValue();
+                if ((!key.equals("isArray") && !key.equals("asRawJson")) || !value.isBoolean()) {
+                    invalidPaths.add(path);
+                    return Optional.empty();
+                }
+                sanitized.set(key, value);
+            }
+            return Optional.of(sanitized);
         }
+
+        JsonNode childProperties = fieldDefinition.path("properties");
+        Boolean ownIsArray = null;
+        Boolean ownAsRawJson = null;
+        boolean ownInvalid = false;
+        ObjectNode children = instance.objectNode();
+
         for (Map.Entry<String, JsonNode> entry : fieldMeta.properties()) {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
             if (key.isEmpty()) {
-                return false;
-            }
-            if ((key.equals("isArray") || key.equals("asRawJson")) && value.isBoolean()) {
+                invalidPaths.add(path + ".\"\"");
                 continue;
             }
-            if (childProperties.isObject() && childProperties.has(key) && isValidFieldMetadata(value, childProperties.get(key))) {
+            if (key.equals("isArray")) {
+                if (value.isBoolean()) {
+                    ownIsArray = value.booleanValue();
+                }
+                else if (childProperties.isObject() && childProperties.has("isArray")) {
+                    sanitizeFieldMetadata(path + ".isArray", value, childProperties.get("isArray"), invalidPaths)
+                            .ifPresent(sanitized -> children.set("isArray", sanitized));
+                }
+                else {
+                    ownInvalid = true;
+                    invalidPaths.add(path + ".isArray");
+                }
                 continue;
             }
-            return false;
+            if (key.equals("asRawJson")) {
+                if (value.isBoolean()) {
+                    ownAsRawJson = value.booleanValue();
+                }
+                else if (childProperties.isObject() && childProperties.has("asRawJson")) {
+                    sanitizeFieldMetadata(path + ".asRawJson", value, childProperties.get("asRawJson"), invalidPaths)
+                            .ifPresent(sanitized -> children.set("asRawJson", sanitized));
+                }
+                else {
+                    ownInvalid = true;
+                    invalidPaths.add(path + ".asRawJson");
+                }
+                continue;
+            }
+            if (childProperties.isObject() && childProperties.has(key)) {
+                sanitizeFieldMetadata(path + "." + key, value, childProperties.get(key), invalidPaths)
+                        .ifPresent(sanitized -> children.set(key, sanitized));
+            }
+            else {
+                invalidPaths.add(path + "." + key);
+            }
         }
-        return true;
+
+        ObjectNode result = instance.objectNode();
+        if (!ownInvalid) {
+            if (ownIsArray != null) {
+                result.put("isArray", ownIsArray);
+            }
+            if (ownAsRawJson != null) {
+                result.put("asRawJson", ownAsRawJson);
+            }
+        }
+        result.setAll(children);
+        if (result.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(result);
     }
 
     // A query per missing path avoids drawing the same three documents for unrelated sparse fields.
     static ObjectType infer(ObjectType schema, JsonNode index, List<Sample> initialSamples, Function<List<ObjectNode>, List<Sample>> search)
+    {
+        return infer(schema, index, instance.objectNode(), initialSamples, search);
+    }
+
+    static ObjectType infer(ObjectType schema, JsonNode index, JsonNode validMeta, List<Sample> initialSamples, Function<List<ObjectNode>, List<Sample>> search)
     {
         JsonNode mappings = index.path("mappings");
         JsonNode properties = mappings.path("properties");
@@ -135,10 +241,12 @@ final class ElasticsearchSchemaInference
                 .map(field -> new SampleField(
                         field,
                         properties.path(field.name()),
+                        validMeta.path(field.name()),
                         "",
                         List.of(),
-                        !copyTargets.contains(field.name()) && !mappings.path("runtime").has(field.name())
-                                && !(boundedKeywords && properties.path(field.name()).path("type").asText().equals("keyword")),
+                        copyTargets,
+                        mappings.path("runtime"),
+                        boundedKeywords,
                         ignoreMalformed))
                 .toList();
         Set<String> sampledIds = new HashSet<>();
@@ -154,7 +262,7 @@ final class ElasticsearchSchemaInference
                 observe(fields, sampledIds, search.apply(queries));
             }
         }
-        return new ObjectType(fields.stream().map(SampleField::resolve).toList());
+        return new ObjectType(fields.stream().map(field -> field.resolve(true)).toList());
     }
 
     static ObjectType merge(List<ObjectType> schemas)
@@ -193,6 +301,18 @@ final class ElasticsearchSchemaInference
         }
 
         int depth = arrayDepth(first);
+        InferredScalarMode mode = first.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE);
+        boolean allTextMappedSource = depth == 0
+                && mode == MAPPED_SOURCE
+                && !observedTypes.isEmpty()
+                && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)
+                && fields.stream().allMatch(field -> !field.asRawJson()
+                && arrayDepth(field) == 0
+                && isAnalyzedTextOnly(field.type())
+                && field.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE) == MAPPED_SOURCE);
+        if (allTextMappedSource) {
+            return resolved(first, first.type(), depth, Optional.empty(), observedTypes, false, MAPPED_SOURCE);
+        }
         if (observedTypes.size() > 2 || fields.stream().anyMatch(field -> field.asRawJson() || arrayDepth(field) != depth)) {
             return raw(first, observedTypes);
         }
@@ -200,7 +320,6 @@ final class ElasticsearchSchemaInference
             ObjectType children = merge(fields.stream().map(field -> (ObjectType) field.type()).toList());
             return resolved(first, children, depth, Optional.empty(), observedTypes);
         }
-        InferredScalarMode mode = first.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE);
         if (mode != SOURCE && fields.stream().allMatch(field -> field.type().equals(first.type())
                 && field.inferredMapping().map(InferredMapping::scalarMode).orElse(SOURCE) == mode)) {
             return resolved(first, first.type(), depth, Optional.empty(), observedTypes, false, mode);
@@ -326,6 +445,9 @@ final class ElasticsearchSchemaInference
         private final String path;
         private final List<String> nestedPaths;
         private final List<SampleField> children;
+        private final boolean selfExplicit;
+        private final boolean rawExplicit;
+        private final boolean subtreeExplicit;
         private final boolean queryable;
         private final InferredScalarMode scalarMode;
         private final boolean keywordDocValues;
@@ -336,9 +458,24 @@ final class ElasticsearchSchemaInference
         private boolean integersFitDouble = true;
         private boolean valuesFitMapping = true;
 
-        SampleField(Field field, JsonNode definition, String parent, List<String> parents, boolean useMapping, boolean ignoreMalformedDefault)
+        SampleField(
+                Field field,
+                JsonNode definition,
+                JsonNode fieldMeta,
+                String parent,
+                List<String> parents,
+                Set<String> copyTargets,
+                JsonNode runtime,
+                boolean boundedKeywords,
+                boolean ignoreMalformedDefault)
         {
             this.field = field;
+            this.selfExplicit = hasExplicitOwnDirective(fieldMeta);
+            this.rawExplicit = selfExplicit && field.asRawJson();
+            path = parent.isEmpty() ? field.name() : parent + "." + field.name();
+            boolean useMapping = !copyTargets.contains(path)
+                    && !runtime.has(path)
+                    && !(boundedKeywords && definition.path("type").asText().equals("keyword"));
             scalarMode = useMapping ? scalarMode(field, definition, ignoreMalformedDefault) : SOURCE;
             keywordDocValues = scalarMode == MAPPED_SOURCE
                     && field.type() instanceof PrimitiveType primitive && primitive.name().equals("keyword")
@@ -346,20 +483,32 @@ final class ElasticsearchSchemaInference
                     && !definition.has("normalizer");
             queryable = definition.path("enabled").asBoolean(true)
                     && (definition.path("index").asBoolean(true) || definition.path("doc_values").asBoolean(true));
-            path = parent.isEmpty() ? field.name() : parent + "." + field.name();
             nestedPaths = definition.path("type").asText().equals("nested")
                     ? ImmutableList.<String>builder().addAll(parents).add(path).build()
                     : parents;
-            children = field.type() instanceof ObjectType object
-                    ? object.fields().stream()
-                      .map(child -> new SampleField(child, definition.path("properties").path(child.name()), path, nestedPaths, false, false))
-                      .toList()
-                    : List.of();
+            if (!rawExplicit && field.type() instanceof ObjectType object) {
+                children = object.fields().stream()
+                        .map(child -> new SampleField(
+                                child,
+                                definition.path("properties").path(child.name()),
+                                fieldMeta.path(child.name()),
+                                path,
+                                nestedPaths,
+                                copyTargets,
+                                runtime,
+                                boundedKeywords,
+                                ignoreMalformedDefault))
+                        .toList();
+            }
+            else {
+                children = List.of();
+            }
+            subtreeExplicit = rawExplicit || (selfExplicit && children.stream().allMatch(child -> child.subtreeExplicit));
         }
 
         void observe(JsonNode value, int depth)
         {
-            if (value.isNull() || value.isMissingNode()) {
+            if (subtreeExplicit || value.isNull() || value.isMissingNode()) {
                 return;
             }
             if (value.isArray()) {
@@ -391,10 +540,32 @@ final class ElasticsearchSchemaInference
 
         void collectMissing(ImmutableList.Builder<SampleField> missing)
         {
-            if (!hasValueSample() && children.isEmpty() && queryable) {
+            if (subtreeExplicit) {
+                return;
+            }
+            if (!selfExplicit && !hasValueSample() && children.isEmpty() && queryable) {
                 missing.add(this);
+                return;
+            }
+            if (!selfExplicit && !hasValueSample() && !children.isEmpty() && children.stream().allMatch(child -> child.subtreeExplicit)) {
+                firstQueryableDescendant().ifPresent(missing::add);
+                return;
             }
             children.forEach(child -> child.collectMissing(missing));
+        }
+
+        private Optional<SampleField> firstQueryableDescendant()
+        {
+            for (SampleField child : children) {
+                if (child.children.isEmpty() && child.queryable) {
+                    return Optional.of(child);
+                }
+                Optional<SampleField> nested = child.firstQueryableDescendant();
+                if (nested.isPresent()) {
+                    return nested;
+                }
+            }
+            return Optional.empty();
         }
 
         boolean hasValueSample()
@@ -417,10 +588,40 @@ final class ElasticsearchSchemaInference
             return query;
         }
 
-        Field resolve()
+        Field resolve(boolean canUseMapping)
         {
+            if (rawExplicit) {
+                return field;
+            }
+            if (selfExplicit) {
+                if (field.type() instanceof ObjectType) {
+                    if (children.isEmpty()) {
+                        return field;
+                    }
+                    boolean childUseMapping = canUseMapping && !field.isArray() && nestedPaths.isEmpty();
+                    return new Field(false, field.isArray(), field.name(), new ObjectType(children.stream().map(child -> child.resolve(childUseMapping)).toList()));
+                }
+                return field;
+            }
+
+            InferredScalarMode effectiveScalarMode = canUseMapping ? scalarMode : SOURCE;
+            boolean effectiveKeywordDocValues = canUseMapping && keywordDocValues;
             int depth = leafDepths.stream().findFirst().orElse(minimumArrayDepth);
-            if ((!hasValueSample() && minimumArrayDepth == 0) || leafDepths.size() > 1 || minimumArrayDepth > depth || observedTypes.size() > 2) {
+            if (!hasValueSample() && minimumArrayDepth == 0) {
+                if (!(field.type() instanceof ObjectType) && queryable && effectiveScalarMode != SOURCE) {
+                    InferredScalarMode resolvedMode = effectiveKeywordDocValues ? DOC_VALUES : effectiveScalarMode;
+                    return resolved(field, field.type(), 0, Optional.empty(), Set.of(), true, resolvedMode);
+                }
+                return raw(field, observedTypes);
+            }
+            if (leafDepths.size() == 1 && depth == 0 && minimumArrayDepth == 0
+                    && effectiveScalarMode == MAPPED_SOURCE
+                    && isAnalyzedTextOnly(field.type())
+                    && !observedTypes.isEmpty()
+                    && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isTextSourceScalar)) {
+                return resolved(field, field.type(), 0, Optional.empty(), observedTypes, integersFitDouble, MAPPED_SOURCE);
+            }
+            if (leafDepths.size() > 1 || minimumArrayDepth > depth || observedTypes.size() > 2) {
                 return raw(field, observedTypes);
             }
 
@@ -428,19 +629,20 @@ final class ElasticsearchSchemaInference
                 if (children.isEmpty() || (!observedTypes.isEmpty() && !observedTypes.equals(Set.of(JsonNodeType.OBJECT.name())))) {
                     return raw(field, observedTypes);
                 }
-                return resolved(field, new ObjectType(children.stream().map(SampleField::resolve).toList()), depth, Optional.empty(), observedTypes);
+                boolean childUseMapping = canUseMapping && depth == 0 && nestedPaths.isEmpty();
+                return resolved(field, new ObjectType(children.stream().map(child -> child.resolve(childUseMapping)).toList()), depth, Optional.empty(), observedTypes);
             }
 
             if (observedTypes.contains(JsonNodeType.OBJECT.name())) {
                 return raw(field, observedTypes);
             }
 
-            if (depth == 0 && scalarMode != SOURCE && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isScalarValue)) {
-                if (scalarMode.usesDocValues() || observedTypes.equals(Set.of("STRING"))
+            if (depth == 0 && effectiveScalarMode != SOURCE && observedTypes.stream().allMatch(ElasticsearchSchemaInference::isScalarValue)) {
+                if (effectiveScalarMode.usesDocValues() || observedTypes.equals(Set.of("STRING"))
                         || (field.type() instanceof PrimitiveType primitive && primitive.name().equals("boolean") && valuesFitMapping)) {
-                    return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, scalarMode);
+                    return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, effectiveScalarMode);
                 }
-                if (keywordDocValues) {
+                if (effectiveKeywordDocValues) {
                     return resolved(field, field.type(), depth, Optional.empty(), observedTypes, integersFitDouble, DOC_VALUES);
                 }
             }
@@ -485,6 +687,19 @@ final class ElasticsearchSchemaInference
     {
         return switch (type) {
             case "INTEGER", "REAL", "STRING", "BOOLEAN" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isAnalyzedTextOnly(IndexMetadata.Type type)
+    {
+        return type instanceof PrimitiveType primitive && primitive.name().equals("text") && primitive.keyword().isEmpty();
+    }
+
+    private static boolean isTextSourceScalar(String type)
+    {
+        return switch (type) {
+            case "INTEGER", "REAL", "STRING" -> true;
             default -> false;
         };
     }

@@ -179,7 +179,7 @@ final class TestElasticsearchComplexTypePredicatePushDown
         String properties =
                 """
                 {
-                    "_meta": {"trino": {"col1Row": {"isArray": false}}},
+                    "_meta": {"trino": {"col1Row": {"isArray": false, "a": {"isArray": false}, "b": {"isArray": false}, "c": {"isArray": false, "c1": {"isArray": false}, "c2": {"isArray": false, "c21": {"isArray": false}, "c22": {"isArray": false}}}}}},
                     "properties": {
                         "col1Row": {
                             "properties": {

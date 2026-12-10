@@ -265,12 +265,15 @@ Mỗi cột chỉ có thể bật một trong hai cờ `asRawJson` và `isArray`
 (elasticsearch-schema-inference-vi)=
 ### Suy luận schema
 
-Suy luận schema bật mặc định với index thiếu, rỗng hoặc có metadata `_meta.trino`
-và `_meta.presto` cũ không hợp lệ (ví dụ `{}` hoặc cấu hình không đúng định dạng
-Trino). Khi có `_meta.trino` (hoặc `_meta.presto`) hợp lệ khai báo thiết lập cho
-ít nhất một trường đã map, connector bỏ qua bước lấy mẫu cho index và dùng
-thiết lập đã khai báo cùng các giá trị mặc định. Thêm dòng sau vào tệp cấu hình
-catalog để tắt suy luận.
+Suy luận schema được bật mặc định và được đánh giá **theo từng trường** dựa trên
+`_meta.trino` (hoặc `_meta.presto` cũ khi `_meta.trino` thiếu hoặc `null`). Các
+trường có chỉ thị hợp lệ (`isArray` hoặc `asRawJson` kiểu boolean, hoặc các
+trường con nằm dưới object khai báo `asRawJson: true`) giữ nguyên cấu hình đã
+khai báo và không bị lấy mẫu. Bất kỳ trường đã map nào thiếu khai báo hoặc có
+khai báo `_meta` không hợp lệ (như `{}` hoặc cấu hình sai định dạng Trino) sẽ
+ghi cảnh báo `WARN` cho các path lỗi và tự động fallback sang suy luận schema.
+Connector chỉ bỏ qua hoàn toàn bước lấy mẫu cho index khi mọi trường đã map đều
+có khai báo hợp lệ. Thêm dòng sau vào tệp cấu hình catalog để tắt suy luận.
 
 ```properties
 elasticsearch.schema-inference.enabled=false
@@ -313,14 +316,15 @@ nháy JSON.
 
 ##### Xung đột kiểu giá trị trong cùng một index
 
-Với trường đơn cấp cao nhất có mapping số, boolean hoặc `date` được hỗ trợ
-và có doc values, connector ưu tiên kiểu trong mapping. Ví dụ, Elasticsearch
+Với trường đơn có thể tìm kiếm ở cấp cao nhất hoặc bên trong object đơn không phải `nested`
+có doc values và mapping số, boolean hoặc `date` được hỗ trợ, connector ưu tiên kiểu
+trong mapping (kể cả khi giá trị mẫu đều là `null`). Ví dụ, Elasticsearch
 có thể lập chỉ mục `"02"` thành số `2` cho trường `long`. Trino đọc giá trị
 đã lập chỉ mục thành `BIGINT` và vẫn kiểm tra hình dạng trong `_source`.
 Elasticsearch bỏ qua giá trị không hợp lệ khi bật `ignore_malformed`. Với
 trường đã chọn chế độ này, Trino đọc giá trị bị bỏ qua thành SQL `NULL`.
 Cột `keyword` chứa lẫn số hoặc boolean cũng lấy chuỗi từ doc values khi
-mapping hỗ trợ.
+mapping hỗ trợ, còn trường `text` thuần (không dùng trường con `keyword` để đẩy lọc chính xác) chấp nhận cả giá trị chuỗi và số trong `_source`.
 
 Các quy tắc gộp sau áp dụng cho phần tử mảng và khi connector không dùng
 kiểu từ mapping. Số chiều mảng phải nhất quán. Nếu gộp được
@@ -362,7 +366,7 @@ hoặc `BOOLEAN` cho boolean. Các trường hợp còn lại dùng JSON thô.
 | Số chiều khác nhau giữa các document hoặc trong cùng một mảng | `["29"]` và `[["30"]]`, hoặc `["29", ["30"]]` | JSON thô cho cả trường. |
 | Mảng có số chiều nhất quán | `[["29", "30"]]` và `[["31"]]` | Giữ số chiều mảng. Ví dụ này cho `ARRAY(ARRAY(VARCHAR))`. |
 | Các object ở cùng độ sâu có trường con trong mapping | `{"name": "An"}` và `{"age": 28}` với mapping object có cả hai trường con | Suy luận riêng từng trường con. Object thành `ROW` và được bọc `ARRAY` theo số chiều quan sát. Trường con bị thiếu trả SQL `NULL`. |
-| Chưa xác định được hình dạng hoặc mapping object thiếu trường con | Chỉ gặp giá trị thiếu hoặc `null`, hoặc object rỗng có mapping thiếu trường con | JSON thô cho cả trường. |
+| Chưa xác định được hình dạng hoặc mapping object thiếu trường con | Chỉ gặp giá trị thiếu hoặc `null` ở trường không thể tìm kiếm, trong mảng hoặc object `nested`, hoặc mapping không được hỗ trợ; hoặc object rỗng có mapping thiếu trường con | JSON thô cho cả trường. |
 
 JSON thô chỉ áp dụng tại trường bị xung đột. Nếu `users` là mảng object
 và chỉ `users.city` có cả chuỗi lẫn mảng, `users` vẫn là

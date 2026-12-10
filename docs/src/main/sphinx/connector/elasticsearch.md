@@ -287,13 +287,15 @@ It is not allowed to use `asRawJson` and `isArray` flags simultaneously for the 
 (elasticsearch-schema-inference)=
 ### Schema inference
 
-Schema inference is enabled by default. The connector infers types for an index
-when its mapping has missing, empty, or invalid `_meta.trino` and legacy
-`_meta.presto` metadata (for example `{}` or non-Trino directives). If valid
-explicit `_meta.trino` (or `_meta.presto`) metadata declares settings for at
-least one mapped field, the connector skips sampling for the index and uses the
-declared settings and defaults. To disable inference for the catalog, add the
-following property to its properties file.
+Schema inference is enabled by default and is evaluated **per field** against
+`_meta.trino` (or legacy `_meta.presto` when `_meta.trino` is missing or `null`).
+Fields with valid explicit directives (`isArray` or `asRawJson` booleans, or
+nested fields under an explicit `asRawJson: true` object) keep their declared
+settings and are not sampled. Any mapped field whose `_meta` entry is missing or
+invalid (such as `{}` or non-Trino directives) logs a warning for the invalid
+paths and falls back to schema inference. Sampling is skipped for an index only
+when every mapped field is covered by valid explicit metadata. To disable
+inference for the catalog, add the following property to its properties file.
 
 ```properties
 elasticsearch.schema-inference.enabled=false
@@ -336,14 +338,17 @@ adding JSON quotes.
 
 ##### Value type conflicts within one index
 
-For top-level scalar fields with supported numeric, boolean, or `date`
-mappings and doc values, the connector prefers the mapped type. For example,
+For queryable scalar fields at the top level or inside non-nested single objects
+with doc values and supported numeric, boolean, or `date` mappings, the
+connector prefers the mapped type (including when sampled values are all
+`null`). For example,
 Elasticsearch can index `"02"` as the integer `2` in a `long` field. Trino
 reads the indexed value as `BIGINT` and validates the shape of `_source`.
 When `ignore_malformed` is enabled on a field using this mode, Trino
 reads an ignored value as SQL `NULL`. A `keyword` field with mixed number
 or boolean values can also use its indexed strings when the mapping supports
-this.
+this, and a pure `text` field without an active `keyword` subfield accepts
+string and numeric source values.
 
 The following promotion rules apply to array elements and fields that do
 not use the mapped type. The field must have a consistent array depth. A supported
@@ -387,7 +392,7 @@ when no such rule applies.
 | Different array depths across documents or within one array | `["29"]` and `[["30"]]`, or `["29", ["30"]]` | Raw JSON for the field. |
 | Consistent array depth | `[["29", "30"]]` and `[["31"]]` | Keep the array depth. In this example the type is `ARRAY(ARRAY(VARCHAR))`. |
 | Objects with mapped child fields at the same depth | `{"name": "An"}` and `{"age": 28}` under an object mapping that defines both children | Infer each child separately. The object becomes `ROW`, wrapped in `ARRAY` at each observed array level. Missing children read as SQL `NULL`. |
-| Shape still unknown after sampling, or an object with no mapped child fields | Only missing or `null` values, or an empty object whose mapping has no children | Raw JSON for the field. |
+| Shape still unknown after sampling, or an object with no mapped child fields | Only missing or `null` values in a non-queryable field, inside an array or `nested` object, or on an unsupported mapping; or an empty object whose mapping has no children | Raw JSON for the field. |
 
 Fallback applies at the conflicting field. If `users` is an array of
 objects and only `users.city` mixes strings and arrays, `users` stays an
