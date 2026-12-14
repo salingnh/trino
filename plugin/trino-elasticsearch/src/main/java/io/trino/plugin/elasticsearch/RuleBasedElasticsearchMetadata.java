@@ -85,7 +85,8 @@ public class RuleBasedElasticsearchMetadata
                 getFullTextPushdownMode(session),
                 ElasticsearchPredicateCompositionPolicy.DEFAULT,
                 ElasticsearchSessionProperties.isArrayScriptPushdownEnabled(session),
-                ElasticsearchSessionProperties.isScalarScriptPushdownEnabled(session));
+                ElasticsearchSessionProperties.isScalarScriptPushdownEnabled(session),
+                ElasticsearchSessionProperties.getInferredArrayPushdownMode(session));
         predicatePlan.decisions().forEach(diagnostics::recordTranslation);
         Constraint preparedConstraint = predicatePlan.remainingConstraint();
 

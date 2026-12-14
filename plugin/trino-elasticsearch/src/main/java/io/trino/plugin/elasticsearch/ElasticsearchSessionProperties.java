@@ -34,6 +34,7 @@ public final class ElasticsearchSessionProperties
     public static final String SCALAR_SCRIPT_PUSHDOWN_ENABLED = "scalar_script_pushdown_enabled";
     public static final String ARRAY_SCRIPT_PUSHDOWN_ENABLED = "array_script_pushdown_enabled";
     public static final String FULL_TEXT_PUSHDOWN_MODE = "full_text_pushdown_mode";
+    public static final String INFERRED_ARRAY_PUSHDOWN_MODE = "inferred_array_pushdown_mode";
     public static final String KEYWORD_SUBFIELD_PUSHDOWN_WITH_IGNORE_ABOVE = "keyword_subfield_pushdown_with_ignore_above";
 
     private final List<PropertyMetadata<?>> sessionProperties;
@@ -67,6 +68,12 @@ public final class ElasticsearchSessionProperties
                         "Push predicates and dynamic filters on analyzed text fields to Elasticsearch as full-text queries: DISABLED, SAFE, or UNSAFE",
                         FullTextPushdownMode.class,
                         config.getFullTextPushdownMode(),
+                        false))
+                .add(enumProperty(
+                        INFERRED_ARRAY_PUSHDOWN_MODE,
+                        "Push predicates on schema-inferred array fields to Elasticsearch: DISABLED, PREFILTER, or EXACT",
+                        InferredArrayPushdownMode.class,
+                        config.getInferredArrayPushdownMode(),
                         false))
                 .add(booleanProperty(
                         KEYWORD_SUBFIELD_PUSHDOWN_WITH_IGNORE_ABOVE,
@@ -105,6 +112,11 @@ public final class ElasticsearchSessionProperties
     public static FullTextPushdownMode getFullTextPushdownMode(ConnectorSession session)
     {
         return session.getProperty(FULL_TEXT_PUSHDOWN_MODE, FullTextPushdownMode.class);
+    }
+
+    public static InferredArrayPushdownMode getInferredArrayPushdownMode(ConnectorSession session)
+    {
+        return session.getProperty(INFERRED_ARRAY_PUSHDOWN_MODE, InferredArrayPushdownMode.class);
     }
 
     public static boolean getKeywordSubfieldPushdownWithIgnoreAbove(ConnectorSession session)

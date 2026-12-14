@@ -54,6 +54,7 @@ record ElasticsearchPredicateTranslation<R>(
         NOOP,
         EXACT_DOMAIN,
         EXACT_ARRAY,
+        PREFILTER_ARRAY,
         EXACT_ANY_MATCH,
         PREFILTER_ANY_MATCH,
         EXACT_ARRAY_SCRIPT,

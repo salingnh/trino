@@ -96,10 +96,23 @@ final class ElasticsearchPredicatePushdownPlanner
             boolean arrayScriptPushdownEnabled,
             boolean scalarScriptPushdownEnabled)
     {
+        return plan(session, constraint, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled, InferredArrayPushdownMode.PREFILTER);
+    }
+
+    static Result plan(
+            ConnectorSession session,
+            Constraint constraint,
+            FullTextPushdownMode fullTextMode,
+            ElasticsearchPredicateCompositionPolicy policy,
+            boolean arrayScriptPushdownEnabled,
+            boolean scalarScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
+    {
         requireNonNull(session, "session is null");
         requireNonNull(constraint, "constraint is null");
         requireNonNull(fullTextMode, "fullTextMode is null");
         requireNonNull(policy, "policy is null");
+        requireNonNull(inferredArrayPushdownMode, "inferredArrayPushdownMode is null");
 
         Constraint normalizedConstraint = fullTextMode == UNSAFE
                 ? removeUnsafeAnalyzedPrefixSyntheticDomains(constraint)
@@ -136,7 +149,8 @@ final class ElasticsearchPredicatePushdownPlanner
                 fullTextMode,
                 policy,
                 arrayScriptPushdownEnabled,
-                scalarScriptPushdownEnabled);
+                scalarScriptPushdownEnabled,
+                inferredArrayPushdownMode);
         decisions.add(expressionTranslation.decision());
         expressionTranslation.remotePredicate().ifPresent(remotePredicates::add);
 
@@ -205,7 +219,8 @@ final class ElasticsearchPredicatePushdownPlanner
             FullTextPushdownMode fullTextMode,
             ElasticsearchPredicateCompositionPolicy policy,
             boolean arrayScriptPushdownEnabled,
-            boolean scalarScriptPushdownEnabled)
+            boolean scalarScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
     {
         requireNonNull(expression, "expression is null");
         if (expression.equals(TRUE)) {
@@ -225,7 +240,7 @@ final class ElasticsearchPredicatePushdownPlanner
         }
 
         Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> text = ElasticsearchTextPredicateTranslator.translate(
-                session, expression, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled);
+                session, expression, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled, inferredArrayPushdownMode);
         if (text.isPresent()) {
             return text.orElseThrow();
         }
@@ -236,7 +251,7 @@ final class ElasticsearchPredicatePushdownPlanner
             }
             List<ElasticsearchPredicateTranslation<ConnectorExpression>> children = call.getArguments().stream()
                     .filter(argument -> !argument.equals(TRUE))
-                    .map(argument -> translateExpression(session, argument, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled))
+                    .map(argument -> translateExpression(session, argument, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled, inferredArrayPushdownMode))
                     .toList();
             if (children.isEmpty()) {
                 return ElasticsearchPredicateTranslation.noop(Reason.BOOLEAN_AND);
@@ -255,7 +270,7 @@ final class ElasticsearchPredicatePushdownPlanner
                 return ElasticsearchPredicateTranslation.unsupported(expression, Reason.BOOLEAN_OR);
             }
             List<ElasticsearchPredicateTranslation<ConnectorExpression>> children = arguments.stream()
-                    .map(argument -> translateExpression(session, argument, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled))
+                    .map(argument -> translateExpression(session, argument, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled, inferredArrayPushdownMode))
                     .toList();
             return ElasticsearchPredicateComposer.or(expression, children, policy);
         }
@@ -270,7 +285,8 @@ final class ElasticsearchPredicatePushdownPlanner
                 assignments,
                 fullTextMode,
                 policy,
-                arrayScriptPushdownEnabled);
+                arrayScriptPushdownEnabled,
+                inferredArrayPushdownMode);
         if (arrayTranslation.isPresent()) {
             return arrayTranslation.orElseThrow();
         }

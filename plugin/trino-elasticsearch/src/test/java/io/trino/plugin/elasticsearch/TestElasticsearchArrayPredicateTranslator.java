@@ -47,6 +47,7 @@ import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Re
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.EXACT_ARRAY;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.FULL_TEXT_UNSAFE_APPROXIMATE;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.PREFILTER_ANY_MATCH;
+import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.PREFILTER_ARRAY;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.UNSUPPORTED_EXPRESSION;
 import static io.trino.plugin.elasticsearch.FullTextPushdownMode.SAFE;
 import static io.trino.plugin.elasticsearch.FullTextPushdownMode.UNSAFE;
@@ -1174,5 +1175,74 @@ public class TestElasticsearchArrayPredicateTranslator
             VARCHAR.writeSlice(builder, utf8Slice(value));
         }
         return builder.build();
+    }
+
+    @Test
+    public void testInferredPrimitiveArrayRespectsPushdownMode()
+    {
+        ArrayType arrayType = new ArrayType(VARCHAR);
+        ElasticsearchColumnHandle inferredColumn = new ElasticsearchColumnHandle(
+                List.of("addresses"),
+                arrayType,
+                new PrimitiveType("text", Optional.of("keyword")),
+                new VarcharDecoder.Descriptor("addresses"),
+                false,
+                false,
+                true,
+                true);
+        Map<String, ColumnHandle> assignments = Map.of("addresses", inferredColumn);
+
+        Call contains = new Call(
+                BOOLEAN,
+                new FunctionName("contains"),
+                List.of(new Variable("addresses", arrayType), new Constant(utf8Slice("Việt Nam"), VARCHAR)));
+        Call arraysOverlap = new Call(
+                BOOLEAN,
+                new FunctionName("arrays_overlap"),
+                List.of(new Variable("addresses", arrayType), new Constant(varcharBlock("Việt Nam", "Hà Nội"), arrayType)));
+        Call anyMatch = anyMatch("addresses", arrayType, element -> new Call(
+                BOOLEAN,
+                EQUAL_OPERATOR_FUNCTION_NAME,
+                List.of(element, new Constant(utf8Slice("Việt Nam"), VARCHAR))));
+
+        for (Call expression : List.of(contains, arraysOverlap, anyMatch)) {
+            var disabled = ElasticsearchArrayPredicateTranslator.translate(
+                            TestingConnectorSession.builder().build(),
+                            expression,
+                            assignments,
+                            SAFE,
+                            ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                            false,
+                            InferredArrayPushdownMode.DISABLED)
+                    .orElseThrow();
+            assertThat(disabled.remotePredicate()).isEmpty();
+            assertThat(disabled.remaining()).contains(expression);
+
+            var prefilter = ElasticsearchArrayPredicateTranslator.translate(
+                            TestingConnectorSession.builder().build(),
+                            expression,
+                            assignments,
+                            SAFE,
+                            ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                            false,
+                            InferredArrayPushdownMode.PREFILTER)
+                    .orElseThrow();
+            assertThat(prefilter.enforcement()).contains(PREFILTER);
+            assertThat(prefilter.residual()).contains(expression);
+            assertThat(prefilter.reason()).isEqualTo(expression == anyMatch ? PREFILTER_ANY_MATCH : PREFILTER_ARRAY);
+
+            var exact = ElasticsearchArrayPredicateTranslator.translate(
+                            TestingConnectorSession.builder().build(),
+                            expression,
+                            assignments,
+                            SAFE,
+                            ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                            false,
+                            InferredArrayPushdownMode.EXACT)
+                    .orElseThrow();
+            assertThat(exact.enforcement()).contains(EXACT);
+            assertThat(exact.residual()).isEmpty();
+            assertThat(exact.reason()).isEqualTo(expression == anyMatch ? EXACT_ANY_MATCH : EXACT_ARRAY);
+        }
     }
 }

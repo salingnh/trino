@@ -107,6 +107,7 @@ public class ElasticsearchConfig
     private boolean scalarScriptPushdownEnabled = true;
     private int aggregationPageSize = 10_000;
     private FullTextPushdownMode fullTextPushdownMode = FullTextPushdownMode.DISABLED;
+    private InferredArrayPushdownMode inferredArrayPushdownMode = InferredArrayPushdownMode.PREFILTER;
 
     @NotNull
     public List<String> getHosts()
@@ -614,6 +615,20 @@ public class ElasticsearchConfig
     public ElasticsearchConfig setFullTextPushdownMode(FullTextPushdownMode fullTextPushdownMode)
     {
         this.fullTextPushdownMode = fullTextPushdownMode;
+        return this;
+    }
+
+    @NotNull
+    public InferredArrayPushdownMode getInferredArrayPushdownMode()
+    {
+        return inferredArrayPushdownMode;
+    }
+
+    @Config("elasticsearch.inferred-array-pushdown")
+    @ConfigDescription("Push predicates on schema-inferred array fields to Elasticsearch (DISABLED, PREFILTER, EXACT)")
+    public ElasticsearchConfig setInferredArrayPushdownMode(InferredArrayPushdownMode inferredArrayPushdownMode)
+    {
+        this.inferredArrayPushdownMode = inferredArrayPushdownMode;
         return this;
     }
 }
