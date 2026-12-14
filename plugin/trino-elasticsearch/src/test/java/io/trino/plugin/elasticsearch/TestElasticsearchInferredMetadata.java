@@ -29,13 +29,18 @@ import io.trino.spi.block.RowBlock;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.Constraint;
 import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.expression.Call;
+import io.trino.spi.expression.Constant;
 import io.trino.spi.expression.FieldDereference;
+import io.trino.spi.expression.FunctionName;
+import io.trino.spi.expression.Lambda;
 import io.trino.spi.expression.Variable;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.Range;
 import io.trino.spi.predicate.TupleDomain;
 import io.trino.spi.predicate.ValueSet;
 import io.trino.spi.type.ArrayType;
+import io.trino.spi.type.FunctionType;
 import io.trino.spi.type.RowType;
 import io.trino.spi.type.Type;
 import io.trino.testing.TestingConnectorSession;
@@ -55,6 +60,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.trino.plugin.elasticsearch.ElasticsearchErrorCode.ELASTICSEARCH_INVALID_METADATA;
 import static io.trino.spi.StandardErrorCode.TYPE_MISMATCH;
+import static io.trino.spi.expression.Constant.TRUE;
+import static io.trino.spi.expression.StandardFunctions.AND_FUNCTION_NAME;
+import static io.trino.spi.expression.StandardFunctions.EQUAL_OPERATOR_FUNCTION_NAME;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
 import static io.trino.spi.type.DoubleType.DOUBLE;
@@ -521,6 +529,83 @@ class TestElasticsearchInferredMetadata
         }
     }
 
+    @Test
+    void testInferredNestedAndPrimitiveArraysPushDownByPolicy()
+            throws Exception
+    {
+        try (Server server = new Server(true)) {
+            var table = server.metadata.getTableHandle(server.session, new SchemaTableName("default", "nested_eav"), Optional.empty(), Optional.empty());
+            assertThat(table).isNotNull();
+            Map<String, ColumnHandle> columns = server.metadata.getColumnHandles(server.session, table);
+            ElasticsearchColumnHandle metadataColumn = (ElasticsearchColumnHandle) columns.get("metadata");
+            ElasticsearchColumnHandle addressesColumn = (ElasticsearchColumnHandle) columns.get("addresses");
+            assertThat(metadataColumn.inferred()).isTrue();
+            assertThat(addressesColumn.inferred()).isTrue();
+            assertThat(addressesColumn.predicateMappingSafe()).isTrue();
+
+            ArrayType metadataType = (ArrayType) metadataColumn.type();
+            RowType entryType = (RowType) metadataType.getElementType();
+            int typeIndex = entryType.getFields().get(0).getName().orElseThrow().equals("type") ? 0 : 1;
+            int valueIndex = 1 - typeIndex;
+            Variable element = new Variable("e", entryType);
+            Call nestedFilter = new Call(
+                    BOOLEAN,
+                    new FunctionName("any_match"),
+                    List.of(
+                            new Variable("metadata", metadataType),
+                            new Lambda(
+                                    new FunctionType(List.of(entryType), BOOLEAN),
+                                    List.of(element),
+                                    new Call(BOOLEAN, AND_FUNCTION_NAME, List.of(
+                                            new Call(BOOLEAN, EQUAL_OPERATOR_FUNCTION_NAME, List.of(
+                                                    new FieldDereference(VARCHAR, element, typeIndex),
+                                                    new Constant(utf8Slice("name"), VARCHAR))),
+                                            new Call(BOOLEAN, EQUAL_OPERATOR_FUNCTION_NAME, List.of(
+                                                    new FieldDereference(VARCHAR, element, valueIndex),
+                                                    new Constant(utf8Slice("Joe Biden"), VARCHAR))))))));
+
+            Call containsFilter = new Call(
+                    BOOLEAN,
+                    new FunctionName("contains"),
+                    List.of(new Variable("addresses", addressesColumn.type()), new Constant(utf8Slice("Việt Nam"), VARCHAR)));
+
+            var properties = new ElasticsearchSessionProperties(new ElasticsearchConfig()).getSessionProperties();
+            TestingConnectorSession disabledSession = TestingConnectorSession.builder()
+                    .setPropertyMetadata(properties)
+                    .setPropertyValues(Map.of(ElasticsearchSessionProperties.INFERRED_ARRAY_PUSHDOWN_MODE, "DISABLED"))
+                    .build();
+            TestingConnectorSession prefilterSession = TestingConnectorSession.builder()
+                    .setPropertyMetadata(properties)
+                    .setPropertyValues(Map.of(ElasticsearchSessionProperties.INFERRED_ARRAY_PUSHDOWN_MODE, "PREFILTER"))
+                    .build();
+            TestingConnectorSession exactSession = TestingConnectorSession.builder()
+                    .setPropertyMetadata(properties)
+                    .setPropertyValues(Map.of(ElasticsearchSessionProperties.INFERRED_ARRAY_PUSHDOWN_MODE, "EXACT"))
+                    .build();
+
+            for (Call filter : List.of(nestedFilter, containsFilter)) {
+                Map<String, ColumnHandle> assignments = filter == nestedFilter
+                        ? Map.of("metadata", metadataColumn)
+                        : Map.of("addresses", addressesColumn);
+                Constraint constraint = new Constraint(TupleDomain.all(), filter, assignments);
+
+                assertThat(server.metadata.applyFilter(disabledSession, table, constraint)).isEmpty();
+
+                var prefilter = server.metadata.applyFilter(prefilterSession, table, constraint).orElseThrow();
+                assertThat(prefilter.getRemainingExpression()).contains(filter);
+                ElasticsearchTableHandle prefilterHandle = (ElasticsearchTableHandle) prefilter.getHandle();
+                assertThat(prefilterHandle.remotePredicate()).isPresent();
+                assertThat(prefilterHandle.remotePredicate().orElseThrow().isExact()).isFalse();
+
+                var exact = server.metadata.applyFilter(exactSession, table, constraint).orElseThrow();
+                assertThat(exact.getRemainingExpression()).contains(TRUE);
+                ElasticsearchTableHandle exactHandle = (ElasticsearchTableHandle) exact.getHandle();
+                assertThat(exactHandle.remotePredicate()).isPresent();
+                assertThat(exactHandle.remotePredicate().orElseThrow().isExact()).isTrue();
+            }
+        }
+    }
+
     private static final class Server
             implements AutoCloseable
     {
@@ -552,8 +637,19 @@ class TestElasticsearchInferredMetadata
                         case "/_cat/indices" -> """
                                                 [{"index":"empty","docs.count":"0","docs.deleted":"0"},
                                                  {"index":"failed","docs.count":"1","docs.deleted":"0"},
-                                                 {"index":"events","docs.count":"4","docs.deleted":"0"}]
+                                                 {"index":"events","docs.count":"4","docs.deleted":"0"},
+                                                 {"index":"nested_eav","docs.count":"1","docs.deleted":"0"}]
                                                 """;
+                        case "/nested_eav", "/nested_eav/_mappings" -> """
+                                                                       {"nested_eav":{"settings":{"index.uuid":"nested_eav"},"mappings":{"properties":{
+                                                                         "id":{"type":"keyword"},
+                                                                         "addresses":{"type":"keyword"},
+                                                                         "metadata":{"type":"nested","properties":{"type":{"type":"keyword"},"value":{"type":"keyword"}}}
+                                                                       }}}}
+                                                                       """;
+                        case "/nested_eav/_search" -> """
+                                                      {"hits":{"hits":[{"_id":"1","_source":{"id":"1","addresses":["Việt Nam"],"metadata":[{"type":"name","value":"Joe Biden"}]}}]}}
+                                                      """;
                         case "/empty" -> """
                                          {"empty":{"settings":{"index.uuid":"empty"},"mappings":{%s"properties":{"age":{"type":"long"}}}}}
                                          """.formatted(emptyMeta.get());

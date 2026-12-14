@@ -189,8 +189,13 @@ public record IndexMetadata(ObjectType schema)
         }
     }
 
-    public record ObjectArrayMapping(boolean nested, Set<String> indexedFields)
+    public record ObjectArrayMapping(boolean nested, Set<String> indexedFields, boolean inferred)
     {
+        public ObjectArrayMapping(boolean nested, Set<String> indexedFields)
+        {
+            this(nested, indexedFields, false);
+        }
+
         public ObjectArrayMapping
         {
             indexedFields = ImmutableSet.copyOf(requireNonNull(indexedFields, "indexedFields is null"));

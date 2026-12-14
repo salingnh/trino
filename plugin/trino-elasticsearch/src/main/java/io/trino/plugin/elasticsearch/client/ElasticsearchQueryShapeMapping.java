@@ -60,14 +60,26 @@ final class ElasticsearchQueryShapeMapping
                     boolean mappedScalar = field.inferredMapping()
                             .map(inferred -> object ? !field.isArray() && !field.asRawJson() : inferred.scalarMode() != IndexMetadata.InferredScalarMode.SOURCE)
                             .orElse(true);
-                    boolean predicateSafe = ancestorPredicateSafe && mappedScalar && safeAcrossIndices(indices, path, object, field, false);
+                    boolean inferredPrimitiveArray = !object
+                            && !field.asRawJson()
+                            && field.isArray()
+                            && field.inferredMapping()
+                            .filter(inferred -> inferred.arrayDepth() == 1 && inferred.primitiveType().isEmpty())
+                            .isPresent();
+                    boolean inferredObjectArray = object
+                            && !field.asRawJson()
+                            && field.isArray()
+                            && field.inferredMapping()
+                            .filter(inferred -> inferred.arrayDepth() == 1)
+                            .isPresent();
+                    boolean predicateSafe = ancestorPredicateSafe && (mappedScalar || inferredPrimitiveArray) && safeAcrossIndices(indices, path, object, field, false);
                     boolean shapeSafe = ancestorShapeSafe && mappedScalar && safeAcrossIndices(indices, path, object, field, true);
                     IndexMetadata.Type type = field.type();
                     if (type instanceof IndexMetadata.ObjectType children) {
                         boolean unambiguousPath = objectArrayPathAllowed && !field.name().contains(".");
                         IndexMetadata.ObjectType mapped = apply(children, indices, path, shapeSafe, predicateSafe, unambiguousPath && !field.isArray() && !field.asRawJson());
-                        if (unambiguousPath && field.isArray() && field.inferredMapping().isEmpty()) {
-                            mapped = new IndexMetadata.ObjectType(mapped.fields(), objectArrayMapping(indices, path, children));
+                        if (unambiguousPath && field.isArray() && (field.inferredMapping().isEmpty() || inferredObjectArray)) {
+                            mapped = new IndexMetadata.ObjectType(mapped.fields(), objectArrayMapping(indices, path, children, inferredObjectArray));
                         }
                         type = mapped;
                     }
@@ -112,8 +124,11 @@ final class ElasticsearchQueryShapeMapping
                 meta = meta.path(part);
                 prefixLength += part.length() + 1;
             }
+            boolean explicitIsArrayMismatch = (field.inferredMapping().isPresent() && field.isArray())
+                    ? (meta.path("isArray").isBoolean() && !meta.path("isArray").asBoolean())
+                    : meta.path("isArray").asBoolean() != field.isArray();
             if (!node.isObject() || (first != null && (queryShape || !object) && !first.equals(node))
-                    || meta.path("isArray").asBoolean() != field.isArray()
+                    || explicitIsArrayMismatch
                     || meta.path("asRawJson").asBoolean() != field.asRawJson()) {
                 return false;
             }
@@ -148,7 +163,7 @@ final class ElasticsearchQueryShapeMapping
         return true;
     }
 
-    private static Optional<IndexMetadata.ObjectArrayMapping> objectArrayMapping(List<Mapping> indices, String path, IndexMetadata.ObjectType object)
+    private static Optional<IndexMetadata.ObjectArrayMapping> objectArrayMapping(List<Mapping> indices, String path, IndexMetadata.ObjectType object, boolean inferredArray)
     {
         if (indices.isEmpty()) {
             return Optional.empty();
@@ -167,9 +182,15 @@ final class ElasticsearchQueryShapeMapping
             }
 
             JsonNode node = mappings;
-            JsonNode meta = mappings.path("_meta").path("trino");
-            if (meta.isMissingNode() || meta.isNull()) {
-                meta = mappings.path("_meta").path("presto");
+            JsonNode meta;
+            if (inferredArray) {
+                meta = ElasticsearchSchemaInference.sanitizeExplicitMetadata(mappings).validMeta();
+            }
+            else {
+                meta = mappings.path("_meta").path("trino");
+                if (meta.isMissingNode() || meta.isNull()) {
+                    meta = mappings.path("_meta").path("presto");
+                }
             }
             for (String part : parts) {
                 if (!node.path("enabled").asBoolean(true) || !node.path("subobjects").asBoolean(true)
@@ -181,8 +202,11 @@ final class ElasticsearchQueryShapeMapping
                 meta = meta.path(part);
             }
             String mappedKind = node.path("type").asText("object");
+            boolean isArrayMissingOrDisabled = inferredArray
+                    ? meta.path("isArray").isBoolean() && !meta.path("isArray").asBoolean()
+                    : !meta.path("isArray").asBoolean();
             if (!node.path("properties").isObject() || !node.path("enabled").asBoolean(true) || !node.path("subobjects").asBoolean(true)
-                    || !meta.path("isArray").asBoolean() || meta.path("asRawJson").asBoolean()
+                    || isArrayMissingOrDisabled || meta.path("asRawJson").asBoolean()
                     || (!mappedKind.equals("object") && !mappedKind.equals("nested"))
                     || (kind != null && !kind.equals(mappedKind))) {
                 return Optional.empty();
@@ -201,7 +225,7 @@ final class ElasticsearchQueryShapeMapping
                         && safeAcrossIndices(indices, path + "." + field.name(), false, field, false, nestedPath))
                 .map(IndexMetadata.Field::name)
                 .collect(toImmutableSet());
-        return Optional.of(new IndexMetadata.ObjectArrayMapping(nested, indexedFields));
+        return Optional.of(new IndexMetadata.ObjectArrayMapping(nested, indexedFields, inferredArray));
     }
 
     static boolean requiresFieldMappingDefaults(JsonNode index)

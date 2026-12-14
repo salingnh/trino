@@ -40,6 +40,7 @@ import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Re
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.EXACT_ARRAY;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.EXACT_ARRAY_HYBRID;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.PREFILTER_ANY_MATCH;
+import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.PREFILTER_ARRAY;
 import static io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason.UNSUPPORTED_EXPRESSION;
 import static io.trino.spi.expression.StandardFunctions.AND_FUNCTION_NAME;
 import static io.trino.spi.expression.StandardFunctions.ARRAY_CONSTRUCTOR_FUNCTION_NAME;
@@ -95,20 +96,33 @@ final class ElasticsearchArrayPredicateTranslator
             ElasticsearchPredicateCompositionPolicy policy,
             boolean arrayScriptPushdownEnabled)
     {
+        return translate(session, expression, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, InferredArrayPushdownMode.PREFILTER);
+    }
+
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(
+            ConnectorSession session,
+            ConnectorExpression expression,
+            Map<String, ColumnHandle> assignments,
+            FullTextPushdownMode fullTextMode,
+            ElasticsearchPredicateCompositionPolicy policy,
+            boolean arrayScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
+    {
         requireNonNull(session, "session is null");
         requireNonNull(expression, "expression is null");
         requireNonNull(assignments, "assignments is null");
         requireNonNull(fullTextMode, "fullTextMode is null");
         requireNonNull(policy, "policy is null");
+        requireNonNull(inferredArrayPushdownMode, "inferredArrayPushdownMode is null");
 
         if (!(expression instanceof Call call)) {
             return Optional.empty();
         }
 
         return switch (call.getFunctionName().getName()) {
-            case "contains" -> Optional.of(translateContains(call, assignments, fullTextMode, policy));
-            case "arrays_overlap" -> Optional.of(translateArraysOverlap(call, assignments, fullTextMode, policy));
-            case "any_match" -> Optional.of(translateAnyMatch(session, call, assignments, fullTextMode, policy, arrayScriptPushdownEnabled));
+            case "contains" -> Optional.of(translateContains(call, assignments, fullTextMode, policy, inferredArrayPushdownMode));
+            case "arrays_overlap" -> Optional.of(translateArraysOverlap(call, assignments, fullTextMode, policy, inferredArrayPushdownMode));
+            case "any_match" -> Optional.of(translateAnyMatch(session, call, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, inferredArrayPushdownMode));
             default -> Optional.empty();
         };
     }
@@ -133,7 +147,8 @@ final class ElasticsearchArrayPredicateTranslator
             Call call,
             Map<String, ColumnHandle> assignments,
             FullTextPushdownMode fullTextMode,
-            ElasticsearchPredicateCompositionPolicy policy)
+            ElasticsearchPredicateCompositionPolicy policy,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
     {
         if (call.getArguments().size() != 2
                 || !(call.getArguments().get(0) instanceof Variable variable)
@@ -143,27 +158,36 @@ final class ElasticsearchArrayPredicateTranslator
         }
 
         ElasticsearchColumnHandle column = column(assignments, variable);
+        if (column != null && column.inferred() && inferredArrayPushdownMode == InferredArrayPushdownMode.DISABLED) {
+            return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
+        }
         Optional<Type> elementType = arrayElementType(column);
         if (elementType.isEmpty() || !constant.getType().equals(elementType.orElseThrow())) {
             return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
         }
 
-        return translateElementMembership(
+        return applyInferredArrayPolicy(
                 call,
                 column,
-                elementType.orElseThrow(),
-                List.of(ElasticsearchRemotePredicateTranslator.getValue(elementType.orElseThrow(), constant.getValue())),
-                fullTextMode,
-                EXACT_ARRAY,
-                APPROXIMATE_ARRAY,
-                policy);
+                translateElementMembership(
+                        call,
+                        column,
+                        elementType.orElseThrow(),
+                        List.of(ElasticsearchRemotePredicateTranslator.getValue(elementType.orElseThrow(), constant.getValue())),
+                        fullTextMode,
+                        EXACT_ARRAY,
+                        APPROXIMATE_ARRAY,
+                        policy),
+                inferredArrayPushdownMode,
+                PREFILTER_ARRAY);
     }
 
     private static ElasticsearchPredicateTranslation<ConnectorExpression> translateArraysOverlap(
             Call call,
             Map<String, ColumnHandle> assignments,
             FullTextPushdownMode fullTextMode,
-            ElasticsearchPredicateCompositionPolicy policy)
+            ElasticsearchPredicateCompositionPolicy policy,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
     {
         if (call.getArguments().size() != 2
                 || !(call.getArguments().get(0) instanceof Variable variable)) {
@@ -171,21 +195,29 @@ final class ElasticsearchArrayPredicateTranslator
         }
 
         ElasticsearchColumnHandle column = column(assignments, variable);
+        if (column != null && column.inferred() && inferredArrayPushdownMode == InferredArrayPushdownMode.DISABLED) {
+            return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
+        }
         Optional<Type> elementType = arrayElementType(column);
         if (elementType.isEmpty()) {
             return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
         }
 
         return translateConstantArray(call.getArguments().get(1), elementType.orElseThrow())
-                .map(values -> translateElementMembership(
+                .map(values -> applyInferredArrayPolicy(
                         call,
                         column,
-                        elementType.orElseThrow(),
-                        values,
-                        fullTextMode,
-                        EXACT_ARRAY,
-                        APPROXIMATE_ARRAY,
-                        policy))
+                        translateElementMembership(
+                                call,
+                                column,
+                                elementType.orElseThrow(),
+                                values,
+                                fullTextMode,
+                                EXACT_ARRAY,
+                                APPROXIMATE_ARRAY,
+                                policy),
+                        inferredArrayPushdownMode,
+                        PREFILTER_ARRAY))
                 .orElseGet(() -> ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION));
     }
 
@@ -195,7 +227,8 @@ final class ElasticsearchArrayPredicateTranslator
             Map<String, ColumnHandle> assignments,
             FullTextPushdownMode fullTextMode,
             ElasticsearchPredicateCompositionPolicy policy,
-            boolean arrayScriptPushdownEnabled)
+            boolean arrayScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
     {
         if (call.getArguments().size() != 2
                 || !(call.getArguments().get(0) instanceof Variable arrayVariable)
@@ -206,7 +239,10 @@ final class ElasticsearchArrayPredicateTranslator
 
         ElasticsearchColumnHandle column = column(assignments, arrayVariable);
         if (column != null && column.elasticsearchType() instanceof ObjectType objectType) {
-            return ElasticsearchObjectArrayPredicateTranslator.translate(call, lambda, column, objectType, policy, arrayScriptPushdownEnabled);
+            return ElasticsearchObjectArrayPredicateTranslator.translate(call, lambda, column, objectType, policy, arrayScriptPushdownEnabled, inferredArrayPushdownMode);
+        }
+        if (column != null && column.inferred() && inferredArrayPushdownMode == InferredArrayPushdownMode.DISABLED) {
+            return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
         }
         Optional<Type> elementType = arrayElementType(column);
         if (elementType.isEmpty()) {
@@ -222,20 +258,30 @@ final class ElasticsearchArrayPredicateTranslator
             if (fullTextMode != FullTextPushdownMode.UNSAFE) {
                 return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
             }
-            return translateAnalyzedAnyMatch(
-                    session,
+            return applyInferredArrayPolicy(
                     call,
-                    lambda.getBody(),
-                    lambdaVariable,
                     column,
-                    elementType.orElseThrow(),
-                    fullTextMode,
-                    policy);
+                    translateAnalyzedAnyMatch(
+                            session,
+                            call,
+                            lambda.getBody(),
+                            lambdaVariable,
+                            column,
+                            elementType.orElseThrow(),
+                            fullTextMode,
+                            policy),
+                    inferredArrayPushdownMode,
+                    PREFILTER_ANY_MATCH);
         }
 
         Optional<ElasticsearchRemotePredicate> exact = translateNativeAnyMatchBody(session, lambda.getBody(), lambdaVariable, column, elementType.orElseThrow(), policy);
         if (exact.isPresent()) {
-            return exactOrUnsupported(call, exact, EXACT_ANY_MATCH, policy);
+            return applyInferredArrayPolicy(
+                    call,
+                    column,
+                    exactOrUnsupported(call, exact, EXACT_ANY_MATCH, policy),
+                    inferredArrayPushdownMode,
+                    PREFILTER_ANY_MATCH);
         }
         Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> script = Optional.empty();
         if (arrayScriptPushdownEnabled) {
@@ -245,11 +291,16 @@ final class ElasticsearchArrayPredicateTranslator
             if (script.flatMap(ElasticsearchPredicateTranslation::enforcement).filter(value -> value == ElasticsearchRemotePredicate.Enforcement.PREFILTER).isEmpty()) {
                 Optional<ElasticsearchRemotePredicate> hybrid = translateHybridAnyMatch(session, call, lambda, column, elementType.orElseThrow(), policy, 0);
                 if (hybrid.isPresent() && ElasticsearchPredicateComposer.isWithinRequestBudget(hybrid.orElseThrow(), policy)) {
-                    return ElasticsearchPredicateTranslation.exact(hybrid.orElseThrow(), EXACT_ARRAY_HYBRID);
+                    return applyInferredArrayPolicy(
+                            call,
+                            column,
+                            ElasticsearchPredicateTranslation.exact(hybrid.orElseThrow(), EXACT_ARRAY_HYBRID),
+                            inferredArrayPushdownMode,
+                            PREFILTER_ANY_MATCH);
                 }
             }
             if (script.flatMap(ElasticsearchPredicateTranslation::remotePredicate).isPresent()) {
-                return script.orElseThrow();
+                return applyInferredArrayPolicy(call, column, script.orElseThrow(), inferredArrayPushdownMode, PREFILTER_ANY_MATCH);
             }
         }
         if (exactArrayElementType(column).isEmpty()) {
@@ -264,6 +315,23 @@ final class ElasticsearchArrayPredicateTranslator
             return ElasticsearchPredicateTranslation.residual(call, UNSUPPORTED_EXPRESSION);
         }
         return ElasticsearchPredicateTranslation.prefilter(candidate.orElseThrow(), call, PREFILTER_ANY_MATCH);
+    }
+
+    private static ElasticsearchPredicateTranslation<ConnectorExpression> applyInferredArrayPolicy(
+            Call call,
+            ElasticsearchColumnHandle column,
+            ElasticsearchPredicateTranslation<ConnectorExpression> translation,
+            InferredArrayPushdownMode mode,
+            ElasticsearchPredicateTranslation.Reason prefilterReason)
+    {
+        if (column != null
+                && column.inferred()
+                && mode == InferredArrayPushdownMode.PREFILTER
+                && translation.enforcement().filter(ElasticsearchRemotePredicate.Enforcement.EXACT::equals).isPresent()
+                && translation.remotePredicate().isPresent()) {
+            return ElasticsearchPredicateTranslation.prefilter(translation.remotePredicate().orElseThrow(), call, prefilterReason);
+        }
+        return translation;
     }
 
     /**

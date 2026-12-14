@@ -64,9 +64,27 @@ final class ElasticsearchObjectArrayPredicateTranslator
             ElasticsearchPredicateCompositionPolicy policy,
             boolean arrayScriptPushdownEnabled)
     {
+        return translate(call, lambda, column, objectType, policy, arrayScriptPushdownEnabled, InferredArrayPushdownMode.PREFILTER);
+    }
+
+    static ElasticsearchPredicateTranslation<ConnectorExpression> translate(
+            Call call,
+            Lambda lambda,
+            ElasticsearchColumnHandle column,
+            ObjectType objectType,
+            ElasticsearchPredicateCompositionPolicy policy,
+            boolean arrayScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
+    {
         Variable element = lambda.getArguments().getFirst();
         if (!(column.type() instanceof ArrayType array) || !(array.getElementType() instanceof RowType row)
                 || !row.equals(element.getType()) || objectType.arrayMapping().isEmpty()) {
+            return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
+        }
+
+        ObjectArrayMapping mapping = objectType.arrayMapping().orElseThrow();
+        boolean inferred = mapping.inferred();
+        if (inferred && inferredArrayPushdownMode == InferredArrayPushdownMode.DISABLED) {
             return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
         }
 
@@ -75,7 +93,6 @@ final class ElasticsearchObjectArrayPredicateTranslator
             return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
         }
         Condition condition = parsed.orElseThrow();
-        ObjectArrayMapping mapping = objectType.arrayMapping().orElseThrow();
         Optional<NativeFilter> nativeFilter = Optional.empty();
         // Elasticsearch skips null nested elements. A matching null row would be invisible to any nested query.
         if (!mapping.nested() || !condition.matchesNullRow()) {
@@ -87,7 +104,8 @@ final class ElasticsearchObjectArrayPredicateTranslator
         }
         if (nativeFilter.isPresent()) {
             NativeFilter filter = nativeFilter.orElseThrow();
-            if (filter.exact()) {
+            boolean exact = filter.exact() && (!inferred || inferredArrayPushdownMode == InferredArrayPushdownMode.EXACT);
+            if (exact) {
                 return ElasticsearchPredicateTranslation.exact(filter.predicate(), EXACT_ANY_MATCH);
             }
             return ElasticsearchPredicateTranslation.prefilter(filter.predicate(), call, PREFILTER_ANY_MATCH);

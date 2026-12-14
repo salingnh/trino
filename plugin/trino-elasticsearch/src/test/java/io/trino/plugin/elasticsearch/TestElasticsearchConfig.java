@@ -79,7 +79,8 @@ public class TestElasticsearchConfig
                 .setArrayScriptPushdownEnabled(false)
                 .setScalarScriptPushdownEnabled(true)
                 .setAggregationPageSize(10_000)
-                .setFullTextPushdownMode(FullTextPushdownMode.DISABLED));
+                .setFullTextPushdownMode(FullTextPushdownMode.DISABLED)
+                .setInferredArrayPushdownMode(InferredArrayPushdownMode.PREFILTER));
     }
 
     @Test
@@ -128,6 +129,7 @@ public class TestElasticsearchConfig
                 .put("elasticsearch.scalar-script-pushdown.enabled", "false")
                 .put("elasticsearch.aggregation-page-size", "2")
                 .put("elasticsearch.full-text-pushdown", "SAFE")
+                .put("elasticsearch.inferred-array-pushdown", "EXACT")
                 .buildOrThrow();
 
         ElasticsearchConfig expected = new ElasticsearchConfig()
@@ -168,7 +170,8 @@ public class TestElasticsearchConfig
                 .setArrayScriptPushdownEnabled(true)
                 .setScalarScriptPushdownEnabled(false)
                 .setAggregationPageSize(2)
-                .setFullTextPushdownMode(FullTextPushdownMode.SAFE);
+                .setFullTextPushdownMode(FullTextPushdownMode.SAFE)
+                .setInferredArrayPushdownMode(InferredArrayPushdownMode.EXACT);
 
         assertFullMapping(properties, expected);
     }

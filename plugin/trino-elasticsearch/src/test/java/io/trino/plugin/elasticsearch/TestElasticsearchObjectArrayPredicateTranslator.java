@@ -168,6 +168,33 @@ class TestElasticsearchObjectArrayPredicateTranslator
         assertThat(query.at("/bool/filter/1/nested/query/term/Users.City").asText()).isEqualTo("Huế");
     }
 
+    @Test
+    void testInferredObjectArrayRespectsPushdownMode()
+    {
+        Call filter = anyMatch(new Call(BOOLEAN, AND_FUNCTION_NAME, List.of(BINH, HUE)));
+        ElasticsearchColumnHandle inferredNested = column(true, true);
+
+        var disabled = translate(filter, inferredNested, false, InferredArrayPushdownMode.DISABLED);
+        assertThat(disabled.remotePredicate()).isEmpty();
+        assertThat(disabled.remaining()).contains(filter);
+
+        var prefilter = translate(filter, inferredNested, false, InferredArrayPushdownMode.PREFILTER);
+        assertThat(prefilter.enforcement()).contains(PREFILTER);
+        assertThat(prefilter.residual()).contains(filter);
+        assertThat(prefilter.remotePredicate().orElseThrow()).isInstanceOf(ElasticsearchRemotePredicate.Enforced.class);
+
+        var exact = translate(filter, inferredNested, false, InferredArrayPushdownMode.EXACT);
+        assertThat(exact.enforcement()).contains(EXACT);
+        assertThat(exact.residual()).isEmpty();
+        assertThat(exact.remotePredicate().orElseThrow()).isInstanceOf(ElasticsearchRemotePredicate.Nested.class);
+
+        // A non-nested object array with a multi-field AND must remain PREFILTER even in EXACT mode.
+        ElasticsearchColumnHandle inferredObject = column(false, true);
+        var objectExact = translate(filter, inferredObject, false, InferredArrayPushdownMode.EXACT);
+        assertThat(objectExact.enforcement()).contains(PREFILTER);
+        assertThat(objectExact.residual()).contains(filter);
+    }
+
     private static Call anyMatch(ConnectorExpression body)
     {
         Lambda lambda = new Lambda(new FunctionType(List.of(ROW), BOOLEAN), List.of(ELEMENT), body);
@@ -176,17 +203,37 @@ class TestElasticsearchObjectArrayPredicateTranslator
 
     private static ElasticsearchPredicateTranslation<ConnectorExpression> translate(Call call, boolean nested, boolean scripts)
     {
+        return translate(call, column(nested), scripts, InferredArrayPushdownMode.PREFILTER);
+    }
+
+    private static ElasticsearchPredicateTranslation<ConnectorExpression> translate(
+            Call call,
+            ElasticsearchColumnHandle column,
+            boolean scripts,
+            InferredArrayPushdownMode inferredMode)
+    {
         return ElasticsearchArrayPredicateTranslator.translate(
-                        TestingConnectorSession.builder().build(), call, Map.of("users", column(nested)), SAFE, ElasticsearchPredicateCompositionPolicy.DEFAULT, scripts)
+                        TestingConnectorSession.builder().build(),
+                        call,
+                        Map.of("users", column),
+                        SAFE,
+                        ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                        scripts,
+                        inferredMode)
                 .orElseThrow();
     }
 
     private static ElasticsearchColumnHandle column(boolean nested)
     {
+        return column(nested, false);
+    }
+
+    private static ElasticsearchColumnHandle column(boolean nested, boolean inferred)
+    {
         IndexMetadata.ObjectType mapping = new IndexMetadata.ObjectType(
                 List.of(new IndexMetadata.Field(false, false, "Name", new IndexMetadata.PrimitiveType("keyword")),
                         new IndexMetadata.Field(false, false, "City", new IndexMetadata.PrimitiveType("keyword"))),
-                Optional.of(new IndexMetadata.ObjectArrayMapping(nested, Set.of("Name", "City"))));
+                Optional.of(new IndexMetadata.ObjectArrayMapping(nested, Set.of("Name", "City"), inferred)));
         return new ElasticsearchColumnHandle(
                 List.of("Users"),
                 ARRAY,
@@ -194,6 +241,7 @@ class TestElasticsearchObjectArrayPredicateTranslator
                 new ArrayDecoder.Descriptor(new RowDecoder.Descriptor("Users", List.of())),
                 false,
                 false,
-                !nested);
+                !nested,
+                inferred);
     }
 }
