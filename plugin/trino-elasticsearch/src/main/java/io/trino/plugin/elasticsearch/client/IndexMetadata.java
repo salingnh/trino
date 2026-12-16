@@ -189,16 +189,22 @@ public record IndexMetadata(ObjectType schema)
         }
     }
 
-    public record ObjectArrayMapping(boolean nested, Set<String> indexedFields, boolean inferred)
+    public record ObjectArrayMapping(boolean nested, Set<String> indexedFields, boolean inferred, Set<String> docValuesFields)
     {
         public ObjectArrayMapping(boolean nested, Set<String> indexedFields)
         {
-            this(nested, indexedFields, false);
+            this(nested, indexedFields, false, indexedFields);
+        }
+
+        public ObjectArrayMapping(boolean nested, Set<String> indexedFields, boolean inferred)
+        {
+            this(nested, indexedFields, inferred, indexedFields);
         }
 
         public ObjectArrayMapping
         {
             indexedFields = ImmutableSet.copyOf(requireNonNull(indexedFields, "indexedFields is null"));
+            docValuesFields = ImmutableSet.copyOf(requireNonNull(docValuesFields, "docValuesFields is null"));
         }
     }
 

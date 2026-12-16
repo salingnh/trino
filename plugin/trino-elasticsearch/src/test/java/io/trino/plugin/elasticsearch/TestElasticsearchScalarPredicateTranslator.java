@@ -41,6 +41,7 @@ import static io.trino.plugin.elasticsearch.FullTextPushdownMode.SAFE;
 import static io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate.Enforcement.EXACT;
 import static io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate.Enforcement.PREFILTER;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
+import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
 import static io.trino.spi.type.TinyintType.TINYINT;
@@ -235,6 +236,19 @@ class TestElasticsearchScalarPredicateTranslator
                 Map.of("scaled", column),
                 ElasticsearchPredicateCompositionPolicy.DEFAULT,
                 true)).isEmpty();
+    }
+
+    @Test
+    void testScalarDateCastPrefilterPushdown()
+    {
+        for (String name : List.of("$cast", "$try_cast")) {
+            Call source = call(BOOLEAN, "$greater_than_or_equal", call(DATE, name, WORD), new Constant(10957L, DATE));
+            var result = plan(source, false, true);
+            assertThat(result.residualExpressions()).containsExactly(source);
+            var enforced = (ElasticsearchRemotePredicate.Enforced) result.remotePredicate().orElseThrow();
+            assertThat(enforced.enforcement()).isEqualTo(PREFILTER);
+            assertThat(((ElasticsearchRemotePredicate.ScalarScript) enforced.predicate()).source()).contains("sqlDateCast(");
+        }
     }
 
     private static ElasticsearchPredicatePushdownPlanner.Result plan(ConnectorExpression expression, boolean arrayEnabled, boolean scalarEnabled)

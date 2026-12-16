@@ -315,6 +315,41 @@ class TestElasticsearchQueryShapeMapping
         assertThat(fields.get(2).predicateMappingSafe()).isFalse();
     }
 
+    @Test
+    void testObjectArrayMappingIncludesTypedNumericDateBooleanAndDocValuesFields()
+            throws Exception
+    {
+        var row = new IndexMetadata.ObjectType(List.of(
+                new IndexMetadata.Field(false, false, "type", new IndexMetadata.PrimitiveType("keyword")),
+                new IndexMetadata.Field(false, false, "count", new IndexMetadata.PrimitiveType("long")),
+                new IndexMetadata.Field(false, false, "score", new IndexMetadata.PrimitiveType("double")),
+                new IndexMetadata.Field(false, false, "active", new IndexMetadata.PrimitiveType("boolean")),
+                new IndexMetadata.Field(false, false, "created_at", new IndexMetadata.DateTimeType(List.of())),
+                new IndexMetadata.Field(false, false, "no_doc_values", new IndexMetadata.PrimitiveType("long", Optional.empty(), false)),
+                new IndexMetadata.Field(false, false, "unindexed", new IndexMetadata.PrimitiveType("long", Optional.empty(), true, true, false))));
+        var schema = new IndexMetadata.ObjectType(List.of(new IndexMetadata.Field(false, true, "items", row)));
+        var indices = JSON.readTree(
+                """
+                {"a":{"settings":{"index.mapping.ignore_above":256},"mappings":{
+                  "_meta":{"trino":{"items":{"isArray":true}}},
+                  "properties":{"items":{"type":"nested","properties":{
+                    "type":{"type":"keyword"},
+                    "count":{"type":"long"},
+                    "score":{"type":"double"},
+                    "active":{"type":"boolean"},
+                    "created_at":{"type":"date"},
+                    "no_doc_values":{"type":"long","doc_values":false},
+                    "unindexed":{"type":"long","index":false}
+                  }}}
+                }}}
+                """);
+        var mapped = (IndexMetadata.ObjectType) ElasticsearchQueryShapeMapping.apply(schema, indices).fields().getFirst().type();
+        var mapping = mapped.arrayMapping().orElseThrow();
+        assertThat(mapping.nested()).isTrue();
+        assertThat(mapping.indexedFields()).containsExactlyInAnyOrder("count", "score", "active", "created_at", "no_doc_values");
+        assertThat(mapping.docValuesFields()).containsExactlyInAnyOrder("count", "score", "active", "created_at", "unindexed");
+    }
+
     private static Optional<IndexMetadata.ObjectArrayMapping> objectArrayMapping(String first, String second)
             throws Exception
     {
