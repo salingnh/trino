@@ -743,5 +743,47 @@ final class ElasticsearchScriptFunctions
                 if (left == null || right == null) return null;
                 return new BigInteger(right.toString()).subtract(new BigInteger(left.toString())).divide(BigInteger.valueOf(factor)).longValueExact();
             }
+            def sqlDateCast(def value, boolean tryCast) {
+                if (value == null) return null;
+                String raw = (String) value;
+                int start = 0;
+                int end = raw.length();
+                while (start < end && raw.charAt(start) == 32) start++;
+                while (end > start && raw.charAt(end - 1) == 32) end--;
+                if (start < end && (raw.charAt(start) < 32 || raw.charAt(start) > 127 || raw.charAt(end - 1) < 32 || raw.charAt(end - 1) > 127)) {
+                    throw new IllegalArgumentException('Date cast equivalence guard');
+                }
+                String text = raw.substring(start, end);
+                if (text.length() == 10 && text.charAt(4) == 45 && text.charAt(7) == 45) {
+                    boolean digits = true;
+                    for (int i = 0; i < 10; i++) {
+                        if (i == 4 || i == 7) continue;
+                        int c = text.charAt(i);
+                        if (c < 48 || c > 57) { digits = false; break; }
+                    }
+                    if (digits) {
+                        int year = Integer.parseInt(text.substring(0, 4));
+                        int month = Integer.parseInt(text.substring(5, 7));
+                        int day = Integer.parseInt(text.substring(8, 10));
+                        try {
+                            return LocalDate.of(year, month, day).toEpochDay();
+                        }
+                        catch (DateTimeException e) {
+                            if (tryCast) return null;
+                            throw new IllegalArgumentException('Invalid date');
+                        }
+                    }
+                }
+                boolean isoCandidate = !text.isEmpty();
+                for (int i = 0; i < text.length(); i++) {
+                    int c = text.charAt(i);
+                    if (!((c >= 48 && c <= 57) || c == 45 || c == 43 || c == 87)) { isoCandidate = false; break; }
+                }
+                if (!isoCandidate) {
+                    if (tryCast) return null;
+                    throw new IllegalArgumentException('Invalid date');
+                }
+                throw new IllegalArgumentException('Date cast equivalence guard');
+            }
             """;
 }

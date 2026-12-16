@@ -286,6 +286,7 @@ final class ElasticsearchPredicatePushdownPlanner
                 fullTextMode,
                 policy,
                 arrayScriptPushdownEnabled,
+                scalarScriptPushdownEnabled,
                 inferredArrayPushdownMode);
         if (arrayTranslation.isPresent()) {
             return arrayTranslation.orElseThrow();
