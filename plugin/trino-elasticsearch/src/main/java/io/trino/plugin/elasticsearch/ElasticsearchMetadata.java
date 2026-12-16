@@ -784,6 +784,7 @@ public class ElasticsearchMetadata
             case ElasticsearchRemotePredicate.MatchPhrase match -> fields.add(match.field());
             case ElasticsearchRemotePredicate.MatchPhrasePrefix match -> fields.add(match.field());
             case ElasticsearchRemotePredicate.Exists exists -> fields.add(exists.field());
+            case ElasticsearchRemotePredicate.ScalarScript script -> fields.addAll(script.inputFields());
             case ElasticsearchRemotePredicate.ScriptPredicate script -> fields.add(script.field());
             case ElasticsearchRemotePredicate.MatchNone _ -> {}
         }

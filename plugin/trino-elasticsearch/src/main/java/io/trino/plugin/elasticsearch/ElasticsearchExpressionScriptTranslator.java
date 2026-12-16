@@ -15,6 +15,7 @@ package io.trino.plugin.elasticsearch;
 
 import io.airlift.slice.Slice;
 import io.airlift.slice.SliceUtf8;
+import io.trino.plugin.elasticsearch.client.IndexMetadata;
 import io.trino.plugin.elasticsearch.client.IndexMetadata.DateTimeType;
 import io.trino.plugin.elasticsearch.client.IndexMetadata.PrimitiveType;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
@@ -71,6 +72,7 @@ import static io.trino.spi.type.TypeUtils.readNativeValue;
 import static io.trino.spi.type.VarbinaryType.VARBINARY;
 import static io.trino.spi.type.VarcharType.VARCHAR;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.Objects.requireNonNull;
 
 /**
  * Shared scalar and array expression compiler with SQL nullable values and three-valued booleans.
@@ -186,13 +188,83 @@ final class ElasticsearchExpressionScriptTranslator
         }
     }
 
+    record NestedField(String remoteName, Type type, IndexMetadata.Type elasticsearchType)
+    {
+        NestedField
+        {
+            requireNonNull(remoteName, "remoteName is null");
+            requireNonNull(type, "type is null");
+            requireNonNull(elasticsearchType, "elasticsearchType is null");
+        }
+    }
+
+    record NestedScriptTranslation(ElasticsearchRemotePredicate.ScalarScript predicate, boolean fallible, boolean matchesNullRow)
+    {
+        NestedScriptTranslation
+        {
+            requireNonNull(predicate, "predicate is null");
+        }
+    }
+
+    static Optional<NestedScriptTranslation> translateNested(
+            ConnectorExpression expression,
+            Map<Variable, NestedField> fields,
+            ElasticsearchPredicateCompositionPolicy policy,
+            boolean inferredSafe)
+    {
+        if (fields.isEmpty() || fields.entrySet().stream().anyMatch(entry ->
+                !entry.getKey().getType().equals(entry.getValue().type())
+                        || !isEligibleType(entry.getValue().type(), entry.getValue().elasticsearchType()))) {
+            return Optional.empty();
+        }
+        try {
+            Map<Variable, String> bindings = new LinkedHashMap<>();
+            Map<Variable, String> remoteNames = new LinkedHashMap<>();
+            fields.forEach((variable, field) -> {
+                bindings.put(variable, "x" + bindings.size());
+                remoteNames.put(variable, field.remoteName());
+            });
+            Compiler compiler = new Compiler(bindings, policy);
+            Compiled body = compiler.compile(expression, 0);
+            if (!body.type().equals(BOOLEAN)) {
+                return Optional.empty();
+            }
+            String checks = fieldChecks(compiler, remoteNames);
+            String binding = fieldBindings(compiler, remoteNames);
+            boolean temporalMillis = fields.values().stream().anyMatch(field -> field.type().equals(TIMESTAMP_MILLIS));
+            boolean fallible = body.fallible() || temporalMillis;
+            String catchBlock = "} catch (ArithmeticException e) { return true; } catch (IllegalArgumentException e) { return true; } catch (DateTimeException e) { return true; }";
+            String script = (inferredSafe || fallible)
+                    ? compiler.helpers() + "try { " + checks + binding + "return Boolean.TRUE.equals(" + body.code() + "); " + catchBlock
+                    : compiler.helpers() + checks + "try { " + binding + "return Boolean.TRUE.equals(" + body.code() + "); " + catchBlock;
+            List<String> inputFields = fields.values().stream().map(NestedField::remoteName).distinct().toList();
+            compiler.parameters.put("field", ElasticsearchRemotePredicate.Value.of(inputFields.getFirst()));
+            var predicate = new ElasticsearchRemotePredicate.ScalarScript(inputFields.getFirst(), script, compiler.parameters, inputFields);
+            if (script.getBytes(UTF_8).length > MAX_SCRIPT_BYTES || !ElasticsearchPredicateComposer.isWithinRequestBudget(predicate, policy)) {
+                return Optional.empty();
+            }
+            boolean matchesNullRow = !body.onNull().known() || Boolean.TRUE.equals(body.onNull().value());
+            return Optional.of(new NestedScriptTranslation(predicate, fallible, matchesNullRow));
+        }
+        catch (UnsupportedExpression _) {
+            return Optional.empty();
+        }
+    }
+
     private static String scalarBindings(Compiler compiler, Map<Variable, ElasticsearchColumnHandle> columns)
     {
+        Map<Variable, String> remoteNames = new LinkedHashMap<>();
+        columns.forEach((variable, column) -> remoteNames.put(variable, column.remoteName()));
+        return fieldBindings(compiler, remoteNames);
+    }
+
+    private static String fieldBindings(Compiler compiler, Map<Variable, String> remoteNames)
+    {
         StringBuilder binding = new StringBuilder();
-        for (var entry : columns.entrySet()) {
+        for (var entry : remoteNames.entrySet()) {
             String variable = compiler.bindings.get(entry.getKey());
             String parameter = "field_" + variable;
-            compiler.parameters.put(parameter, ElasticsearchRemotePredicate.Value.of(entry.getValue().remoteName()));
+            compiler.parameters.put(parameter, ElasticsearchRemotePredicate.Value.of(entry.getValue()));
             String value = "doc[params." + parameter + "].value";
             if (entry.getKey().getType().equals(TIMESTAMP_MILLIS)) {
                 value = "sqlTimestampCheck(" + value + ".toInstant().toEpochMilli())";
@@ -207,8 +279,15 @@ final class ElasticsearchExpressionScriptTranslator
 
     private static String scalarChecks(Compiler compiler, Map<Variable, ElasticsearchColumnHandle> columns)
     {
+        Map<Variable, String> remoteNames = new LinkedHashMap<>();
+        columns.forEach((variable, column) -> remoteNames.put(variable, column.remoteName()));
+        return fieldChecks(compiler, remoteNames);
+    }
+
+    private static String fieldChecks(Compiler compiler, Map<Variable, String> remoteNames)
+    {
         StringBuilder checks = new StringBuilder();
-        for (Variable variable : columns.keySet()) {
+        for (Variable variable : remoteNames.keySet()) {
             String parameter = "field_" + compiler.bindings.get(variable);
             checks.append("if (doc.containsKey(params.").append(parameter).append(") && doc[params.").append(parameter).append("].size() > 1) throw new IllegalArgumentException('Expected a scalar SQL field');\n");
         }
@@ -377,10 +456,15 @@ final class ElasticsearchExpressionScriptTranslator
 
     private static boolean eligible(Type type, ElasticsearchColumnHandle column)
     {
+        return isEligibleType(type, column.elasticsearchType());
+    }
+
+    static boolean isEligibleType(Type type, IndexMetadata.Type elasticsearchType)
+    {
         if (type.equals(TIMESTAMP_MILLIS)) {
-            return column.elasticsearchType() instanceof DateTimeType mapping && mapping.aggregatable();
+            return elasticsearchType instanceof DateTimeType mapping && mapping.aggregatable();
         }
-        if (!(column.elasticsearchType() instanceof PrimitiveType mapping) || !mapping.aggregatable()) {
+        if (!(elasticsearchType instanceof PrimitiveType mapping) || !mapping.aggregatable()) {
             return false;
         }
         return (type.equals(TINYINT) && mapping.name().equals("byte"))
@@ -895,6 +979,12 @@ final class ElasticsearchExpressionScriptTranslator
             Type from = value.type();
             if (from.equals(target) || (from instanceof VarcharType source && target instanceof VarcharType result && (result.isUnbounded() || (!source.isUnbounded() && result.getBoundedLength() >= source.getBoundedLength())))) {
                 return new Compiled(value.code(), target, value.dependent(), value.fallible(), value.onNull());
+            }
+            if (from instanceof VarcharType && target.equals(DATE)) {
+                families.add(ElasticsearchFunctionRegistry.Family.TEMPORAL_FORMAT);
+                guardedOperations++;
+                Known onNull = value.onNull().known() && value.onNull().value() == null ? Known.of(null) : Known.unknown();
+                return new Compiled("sqlDateCast(" + value.code() + ", " + tryCast + ")", DATE, value.dependent(), true, onNull);
             }
             boolean extended = (from instanceof VarcharType && (numeric(target) || target.equals(BOOLEAN)))
                     || ((integral(from) || from instanceof DecimalType || from.equals(BOOLEAN)) && target instanceof VarcharType)

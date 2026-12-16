@@ -218,14 +218,45 @@ final class ElasticsearchQueryShapeMapping
         Optional<String> nestedPath = nested ? Optional.of(path) : Optional.empty();
         boolean indexIgnoresLongValues = indices.stream().anyMatch(entry -> entry.index().path("settings").has("index.mapping.ignore_above"));
         Set<String> indexedFields = object.fields().stream()
-                .filter(field -> !indexIgnoresLongValues && !field.name().contains(".") && !field.isArray() && !field.asRawJson()
-                        && field.inferredMapping().map(inferred -> inferred.primitiveType().isEmpty()).orElse(true)
-                        && field.type() instanceof IndexMetadata.PrimitiveType primitive && primitive.name().equals("keyword")
-                        && primitive.indexed() && primitive.sourceValueSemanticsExact()
+                .filter(field -> isSupportedObjectArrayChild(field, indexIgnoresLongValues, false)
                         && safeAcrossIndices(indices, path + "." + field.name(), false, field, false, nestedPath))
                 .map(IndexMetadata.Field::name)
                 .collect(toImmutableSet());
-        return Optional.of(new IndexMetadata.ObjectArrayMapping(nested, indexedFields, inferredArray));
+        Set<String> docValuesFields = object.fields().stream()
+                .filter(field -> isSupportedObjectArrayChild(field, indexIgnoresLongValues, true)
+                        && safeAcrossIndices(indices, path + "." + field.name(), false, field, true, nestedPath))
+                .map(IndexMetadata.Field::name)
+                .collect(toImmutableSet());
+        return Optional.of(new IndexMetadata.ObjectArrayMapping(nested, indexedFields, inferredArray, docValuesFields));
+    }
+
+    private static boolean isSupportedObjectArrayChild(IndexMetadata.Field field, boolean indexIgnoresLongValues, boolean requireDocValues)
+    {
+        if (field.name().contains(".") || field.isArray() || field.asRawJson()
+                || field.inferredMapping().map(inferred -> inferred.primitiveType().isPresent()).orElse(false)) {
+            return false;
+        }
+        if (field.type() instanceof IndexMetadata.PrimitiveType primitive) {
+            if (!primitive.sourceValueSemanticsExact()) {
+                return false;
+            }
+            if (requireDocValues ? !primitive.aggregatable() : !primitive.indexed()) {
+                return false;
+            }
+            if (primitive.name().equals("keyword")) {
+                return !indexIgnoresLongValues;
+            }
+            return switch (primitive.name()) {
+                case "byte", "short", "integer", "long", "float", "double", "boolean" -> true;
+                default -> false;
+            };
+        }
+        if (field.type() instanceof IndexMetadata.DateTimeType dateTime) {
+            return dateTime.formats().isEmpty()
+                    && dateTime.sourceValueSemanticsExact()
+                    && (!requireDocValues || dateTime.aggregatable());
+        }
+        return false;
     }
 
     static boolean requiresFieldMappingDefaults(JsonNode index)
