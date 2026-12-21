@@ -26,7 +26,6 @@ import io.trino.spi.connector.Constraint;
 import io.trino.spi.connector.ConstraintApplicationResult;
 import io.trino.spi.connector.LimitApplicationResult;
 import io.trino.spi.expression.ConnectorExpression;
-import io.trino.spi.statistics.TableStatistics;
 import io.trino.spi.type.TypeManager;
 
 import java.util.ArrayList;
@@ -166,17 +165,6 @@ public class RuleBasedElasticsearchMetadata
                         result.getAssignments(),
                         result.getGroupingColumnMapping(),
                         result.isPrecalculateStatistics()));
-    }
-
-    @Override
-    public TableStatistics getTableStatistics(ConnectorSession session, ConnectorTableHandle table)
-    {
-        ElasticsearchTableHandle handle = (ElasticsearchTableHandle) table;
-        if (handle.remotePredicate().filter(predicate -> !predicate.isExact()).isPresent()) {
-            // Candidate and approximate remote counts do not describe the rows after residual evaluation.
-            return TableStatistics.empty();
-        }
-        return super.getTableStatistics(session, table);
     }
 
     private static ConnectorExpression appendResidualExpressions(
