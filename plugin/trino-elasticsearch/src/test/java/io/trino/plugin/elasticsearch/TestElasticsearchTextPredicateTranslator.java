@@ -157,6 +157,33 @@ class TestElasticsearchTextPredicateTranslator
         }
     }
 
+    @Test
+    void testRegexpLikeUsesKeywordSubfieldWhenEligible()
+    {
+        var withKeyword = new ElasticsearchColumnHandle(
+                List.of("ReviewComment"),
+                VARCHAR,
+                new PrimitiveType("text", Optional.of("keyword"), true),
+                new VarcharDecoder.Descriptor("ReviewComment"),
+                true);
+        Call emailRegexp = call(BOOLEAN, "regexp_like", TEXT, text("user001[0-9]{2}@example\\.com"));
+        var keywordResult = ElasticsearchTextPredicateTranslator.translate(
+                TestingConnectorSession.builder().build(),
+                emailRegexp,
+                Map.of("comment", withKeyword),
+                UNSAFE,
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                false,
+                false).orElseThrow();
+        var keywordRegexp = (ElasticsearchRemotePredicate.Regexp) unwrap(keywordResult.remotePredicate().orElseThrow());
+        assertThat(keywordRegexp.field()).isEqualTo("ReviewComment.keyword");
+
+        Call plainRegexp = call(BOOLEAN, "regexp_like", TEXT, text("foo.*bar"));
+        var textResult = translate(plainRegexp, false).orElseThrow();
+        var textRegexp = (ElasticsearchRemotePredicate.Regexp) unwrap(textResult.remotePredicate().orElseThrow());
+        assertThat(textRegexp.field()).isEqualTo("ReviewComment");
+    }
+
     private static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(Call source, boolean scripts)
     {
         return ElasticsearchTextPredicateTranslator.translate(TestingConnectorSession.builder().build(), source, Map.<String, ColumnHandle>of("comment", COLUMN), UNSAFE, ElasticsearchPredicateCompositionPolicy.DEFAULT, scripts, scripts);

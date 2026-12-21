@@ -109,7 +109,7 @@ class TestElasticsearchKeywordCaseLikePushdown
     {
         var source = like("lower", "%1%");
         for (PrimitiveType mapping : List.of(
-                new PrimitiveType("text", Optional.of("keyword"), true),
+                new PrimitiveType("text", Optional.empty(), false),
                 new PrimitiveType("keyword", Optional.empty(), true, false),
                 new PrimitiveType("keyword", Optional.empty(), true, true, false))) {
             var column = new ElasticsearchColumnHandle(COLUMN.path(), VARCHAR, mapping, COLUMN.decoderDescriptor(), true);
@@ -125,6 +125,36 @@ class TestElasticsearchKeywordCaseLikePushdown
         var plain = new Call(BOOLEAN, new FunctionName("$like"), List.of(GENDER, text("%1%")));
         assertThat(plan(plain, UNSAFE, false).remotePredicate().orElseThrow())
                 .isEqualTo(new ElasticsearchRemotePredicate.Regexp("Person.Gender", ".*1.*"));
+    }
+
+    @Test
+    void testTextWithEligibleKeywordSubfieldUsesCaseInsensitiveRegexp()
+    {
+        var column = new ElasticsearchColumnHandle(
+                COLUMN.path(),
+                VARCHAR,
+                new PrimitiveType("text", Optional.of("keyword"), true),
+                COLUMN.decoderDescriptor(),
+                true);
+        for (String function : List.of("lower", "upper")) {
+            for (String pattern : List.of("%#001%", "%NaM%")) {
+                Call source = like(function, pattern);
+                var translated = ElasticsearchFullTextPredicateTranslator.translateKeywordCaseLike(
+                        TestingConnectorSession.SESSION,
+                        source,
+                        Map.of("gender", column),
+                        UNSAFE,
+                        ElasticsearchPredicateCompositionPolicy.DEFAULT).orElseThrow();
+                assertThat(translated.residual()).isEmpty();
+                var predicate = (ElasticsearchRemotePredicate.Enforced) translated.remotePredicate().orElseThrow();
+                assertThat(predicate.enforcement()).isEqualTo(APPROXIMATE);
+                assertThat(predicate.predicate()).isEqualTo(new ElasticsearchRemotePredicate.Regexp(
+                        "Person.Gender.keyword",
+                        ElasticsearchMetadata.likeToRegexp(utf8Slice(pattern), Optional.empty()),
+                        true));
+                assertThat(translated.reason()).isEqualTo(KEYWORD_CASE_UNSAFE_APPROXIMATE);
+            }
+        }
     }
 
     @Test

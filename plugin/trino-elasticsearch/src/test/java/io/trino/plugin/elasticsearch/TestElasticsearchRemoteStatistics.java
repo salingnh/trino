@@ -189,20 +189,24 @@ public class TestElasticsearchRemoteStatistics
     }
 
     @Test
-    public void testNestedNonExactFilterRemainsUnknown()
+    public void testNestedNonExactFilterReportsRowCountOnly()
             throws Exception
     {
         try (Server server = new Server(false)) {
             for (Enforcement enforcement : List.of(Enforcement.PREFILTER, Enforcement.APPROXIMATE)) {
                 ElasticsearchRemotePredicate predicate = new And(List.of(new Term("id", 1), new Enforced(new Term("name", "x"), enforcement)));
-                assertThat(server.metadata.getTableStatistics(SESSION, withRemotePredicate(TABLE, Optional.of(predicate))).getRowCount().isUnknown()).isTrue();
+                var statistics = server.metadata.getTableStatistics(SESSION, withRemotePredicate(TABLE, Optional.of(predicate)));
+                assertThat(statistics.getRowCount().getValue()).isEqualTo(7);
+                assertThat(statistics.getColumnStatistics()).isEmpty();
             }
-            assertThat(server.requests).isEmpty();
+            assertThat(server.requests).hasSize(2);
+            assertThat(server.requests).allSatisfy(body -> assertThat(body).contains("\"term\"", "name", "x"));
+            assertThat(server.diagnostics.getStatisticsRequests()).isEqualTo(2);
         }
     }
 
     @Test
-    public void testApproximateArrayFilterRemainsUnknown()
+    public void testApproximateArrayFilterReportsRowCountOnly()
             throws Exception
     {
         try (Server server = new Server(false)) {
@@ -210,8 +214,11 @@ public class TestElasticsearchRemoteStatistics
                     new ElasticsearchRemotePredicate.MatchPhrase("names", "Nguyen Van"),
                     Enforcement.APPROXIMATE);
 
-            assertThat(server.metadata.getTableStatistics(SESSION, withRemotePredicate(TABLE, Optional.of(predicate))).getRowCount().isUnknown()).isTrue();
-            assertThat(server.requests).isEmpty();
+            var statistics = server.metadata.getTableStatistics(SESSION, withRemotePredicate(TABLE, Optional.of(predicate)));
+            assertThat(statistics.getRowCount().getValue()).isEqualTo(7);
+            assertThat(statistics.getColumnStatistics()).isEmpty();
+            assertThat(server.requests).singleElement().asString().contains("\"match_phrase\"", "names", "Nguyen Van");
+            assertThat(server.diagnostics.getStatisticsRequests()).isEqualTo(1);
         }
     }
 

@@ -113,8 +113,13 @@ final class ElasticsearchTextPredicateTranslator
             }
         }
         // Target the analyzed parent even if an optional keyword subfield has different normalization or length limits.
+        // For non-array regexp_like with an eligible .keyword subfield, keep targeting the keyword subfield so
+        // punctuation-bearing regexes (e.g., emails) match the unanalyzed value instead of split tokens.
         ElasticsearchColumnHandle text = new ElasticsearchColumnHandle(column.path(), element.getType(), new PrimitiveType("text"), column.decoderDescriptor(), false, false, true);
-        Optional<ElasticsearchRemotePredicate> nativePredicate = nativePredicate(session, expression, element, text, policy, 0);
+        Optional<ElasticsearchColumnHandle> keywordColumn = (!array && column.supportsPredicates() && mapping.keyword().isPresent() && mapping.supportsPatternQueries())
+                ? Optional.of(column)
+                : Optional.empty();
+        Optional<ElasticsearchRemotePredicate> nativePredicate = nativePredicate(session, expression, element, text, keywordColumn, policy, 0);
         if (nativePredicate.isPresent()) {
             return Optional.of(ElasticsearchPredicateComposer.approximateWithinBudget(source, nativePredicate.orElseThrow(), FULL_TEXT_UNSAFE_APPROXIMATE, policy));
         }
@@ -183,6 +188,7 @@ final class ElasticsearchTextPredicateTranslator
             ConnectorExpression expression,
             Variable variable,
             ElasticsearchColumnHandle column,
+            Optional<ElasticsearchColumnHandle> keywordColumn,
             ElasticsearchPredicateCompositionPolicy policy,
             int depth)
     {
@@ -193,7 +199,7 @@ final class ElasticsearchTextPredicateTranslator
         if ((name.equals("$and") || name.equals("$or")) && !call.getArguments().isEmpty()) {
             List<ElasticsearchRemotePredicate> children = new ArrayList<>();
             for (ConnectorExpression argument : call.getArguments()) {
-                Optional<ElasticsearchRemotePredicate> child = nativePredicate(session, argument, variable, column, policy, depth + 1);
+                Optional<ElasticsearchRemotePredicate> child = nativePredicate(session, argument, variable, column, keywordColumn, policy, depth + 1);
                 if (child.isEmpty()) {
                     return Optional.empty();
                 }
@@ -224,7 +230,10 @@ final class ElasticsearchTextPredicateTranslator
             result = ElasticsearchFullTextPredicateTranslator.translatePrefix(normalized, assignments, UNSAFE, policy);
         }
         if (result.isEmpty()) {
-            result = ElasticsearchFullTextPredicateTranslator.translateRegexp(normalized, assignments, UNSAFE, policy);
+            Map<String, ColumnHandle> regexpAssignments = (wrappers == 0 && keywordColumn.isPresent())
+                    ? Map.of(variable.getName(), keywordColumn.orElseThrow())
+                    : assignments;
+            result = ElasticsearchFullTextPredicateTranslator.translateRegexp(normalized, regexpAssignments, UNSAFE, policy);
         }
         return result.flatMap(ElasticsearchPredicateTranslation::remotePredicate);
     }

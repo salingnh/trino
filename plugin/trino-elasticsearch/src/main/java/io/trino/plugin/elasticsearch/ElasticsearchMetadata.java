@@ -646,7 +646,6 @@ public class ElasticsearchMetadata
     {
         ElasticsearchTableHandle handle = (ElasticsearchTableHandle) table;
         if (!statisticsEnabled || isPassthroughQuery(handle) || handle.aggregation().isPresent()
-                || handle.remotePredicate().filter(predicate -> !predicate.isExact()).isPresent()
                 || !ElasticsearchQueryBuilder.runtimeMappings(handle).isEmpty()) {
             return TableStatistics.empty();
         }
@@ -668,7 +667,10 @@ public class ElasticsearchMetadata
         if (handle.limit().isPresent()) {
             return TableStatistics.builder().setRowCount(Estimate.of(Math.min(rowCount, handle.limit().orElseThrow()))).build();
         }
-        if (rowCount > statisticsMaxIndexDocuments) {
+        // Non-exact remote predicates (PREFILTER / APPROXIMATE) still yield a useful document count bound for join
+        // ordering and dynamic filtering, but skip per-column aggregations because residual rows are not yet pruned.
+        if (rowCount > statisticsMaxIndexDocuments
+                || handle.remotePredicate().filter(predicate -> !predicate.isExact()).isPresent()) {
             return tableStatistics.build();
         }
 

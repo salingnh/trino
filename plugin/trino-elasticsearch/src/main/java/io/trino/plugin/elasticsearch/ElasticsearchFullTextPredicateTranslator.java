@@ -123,7 +123,7 @@ final class ElasticsearchFullTextPredicateTranslator
                 || !column.type().equals(variable.getType())
                 || !column.supportsPredicates()
                 || !(column.elasticsearchType() instanceof PrimitiveType mapping)
-                || !mapping.name().equals("keyword")
+                || !(mapping.name().equals("keyword") || (mapping.name().equals("text") && mapping.keyword().isPresent()))
                 || !mapping.indexed()) {
             return Optional.empty();
         }
@@ -139,10 +139,10 @@ final class ElasticsearchFullTextPredicateTranslator
             escape = Optional.of(escapeSlice);
         }
         // UNSAFE explicitly accepts Elasticsearch case matching in place of Trino's Unicode conversion.
-        // Read the keyword value itself, including when it has an analyzed text sub-field.
+        // Target the keyword field itself (or the eligible .keyword subfield on text mappings).
         return Optional.of(ElasticsearchPredicateComposer.approximateWithinBudget(
                 expression,
-                new ElasticsearchRemotePredicate.Regexp(column.remoteName(), ElasticsearchMetadata.likeToRegexp(pattern, escape), true),
+                new ElasticsearchRemotePredicate.Regexp(column.predicateName(), ElasticsearchMetadata.likeToRegexp(pattern, escape), true),
                 KEYWORD_CASE_UNSAFE_APPROXIMATE,
                 policy));
     }
