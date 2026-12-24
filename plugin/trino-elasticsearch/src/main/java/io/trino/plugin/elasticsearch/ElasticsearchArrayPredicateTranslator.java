@@ -108,6 +108,19 @@ final class ElasticsearchArrayPredicateTranslator
             boolean arrayScriptPushdownEnabled,
             InferredArrayPushdownMode inferredArrayPushdownMode)
     {
+        return translate(session, expression, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, false, inferredArrayPushdownMode);
+    }
+
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(
+            ConnectorSession session,
+            ConnectorExpression expression,
+            Map<String, ColumnHandle> assignments,
+            FullTextPushdownMode fullTextMode,
+            ElasticsearchPredicateCompositionPolicy policy,
+            boolean arrayScriptPushdownEnabled,
+            boolean scalarScriptPushdownEnabled,
+            InferredArrayPushdownMode inferredArrayPushdownMode)
+    {
         requireNonNull(session, "session is null");
         requireNonNull(expression, "expression is null");
         requireNonNull(assignments, "assignments is null");
@@ -122,7 +135,7 @@ final class ElasticsearchArrayPredicateTranslator
         return switch (call.getFunctionName().getName()) {
             case "contains" -> Optional.of(translateContains(call, assignments, fullTextMode, policy, inferredArrayPushdownMode));
             case "arrays_overlap" -> Optional.of(translateArraysOverlap(call, assignments, fullTextMode, policy, inferredArrayPushdownMode));
-            case "any_match" -> Optional.of(translateAnyMatch(session, call, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, inferredArrayPushdownMode));
+            case "any_match" -> Optional.of(translateAnyMatch(session, call, assignments, fullTextMode, policy, arrayScriptPushdownEnabled, scalarScriptPushdownEnabled, inferredArrayPushdownMode));
             default -> Optional.empty();
         };
     }
@@ -228,6 +241,7 @@ final class ElasticsearchArrayPredicateTranslator
             FullTextPushdownMode fullTextMode,
             ElasticsearchPredicateCompositionPolicy policy,
             boolean arrayScriptPushdownEnabled,
+            boolean scalarScriptPushdownEnabled,
             InferredArrayPushdownMode inferredArrayPushdownMode)
     {
         if (call.getArguments().size() != 2
@@ -239,7 +253,15 @@ final class ElasticsearchArrayPredicateTranslator
 
         ElasticsearchColumnHandle column = column(assignments, arrayVariable);
         if (column != null && column.elasticsearchType() instanceof ObjectType objectType) {
-            return ElasticsearchObjectArrayPredicateTranslator.translate(call, lambda, column, objectType, policy, arrayScriptPushdownEnabled, inferredArrayPushdownMode);
+            return ElasticsearchObjectArrayPredicateTranslator.translate(
+                    call,
+                    lambda,
+                    column,
+                    objectType,
+                    policy,
+                    arrayScriptPushdownEnabled,
+                    scalarScriptPushdownEnabled,
+                    inferredArrayPushdownMode);
         }
         if (column != null && column.inferred() && inferredArrayPushdownMode == InferredArrayPushdownMode.DISABLED) {
             return ElasticsearchPredicateTranslation.unsupported(call, UNSUPPORTED_EXPRESSION);
@@ -393,7 +415,7 @@ final class ElasticsearchArrayPredicateTranslator
         };
     }
 
-    private static boolean isSafePrefilterValue(ElasticsearchRemotePredicate.Value value)
+    static boolean isSafePrefilterValue(ElasticsearchRemotePredicate.Value value)
     {
         if (value.type() != ElasticsearchRemotePredicate.ValueType.DOUBLE) {
             return true;
@@ -792,7 +814,7 @@ final class ElasticsearchArrayPredicateTranslator
         return Optional.of(new ElasticsearchRemotePredicate.Range(column.predicateName(), lower, upper));
     }
 
-    private static Optional<List<Object>> translateConstantArray(ConnectorExpression expression, Type elementType)
+    static Optional<List<Object>> translateConstantArray(ConnectorExpression expression, Type elementType)
     {
         if (expression instanceof Constant constant
                 && constant.getType() instanceof ArrayType constantArrayType

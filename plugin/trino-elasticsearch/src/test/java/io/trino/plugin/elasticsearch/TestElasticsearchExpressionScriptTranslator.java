@@ -40,6 +40,7 @@ import static io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredic
 import static io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate.Enforcement.PREFILTER;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
+import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DecimalType.createDecimalType;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
@@ -249,6 +250,20 @@ class TestElasticsearchExpressionScriptTranslator
                     new Constant(0L, type)))).orElseThrow();
             assertThat(translated.enforcement()).contains(PREFILTER);
             assertThat(script(translated).source()).contains("sqlTemporalFormat(");
+        }
+    }
+
+    @Test
+    void testDateCastSupportsPrefilterForVarcharToDate()
+    {
+        for (String name : List.of("$cast", "$try_cast")) {
+            var translated = translate(anyMatch(VARCHAR, value -> call(
+                    BOOLEAN,
+                    "$greater_than_or_equal",
+                    call(DATE, name, value),
+                    new Constant(10957L, DATE)))).orElseThrow();
+            assertThat(translated.enforcement()).contains(PREFILTER);
+            assertThat(script(translated).source()).contains("sqlDateCast(");
         }
     }
 
