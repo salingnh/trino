@@ -38,6 +38,7 @@ import io.trino.plugin.elasticsearch.client.IndexStatistics;
 import io.trino.plugin.elasticsearch.decoders.ArrayDecoder;
 import io.trino.plugin.elasticsearch.decoders.BigintDecoder;
 import io.trino.plugin.elasticsearch.decoders.BooleanDecoder;
+import io.trino.plugin.elasticsearch.decoders.DateDecoder;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.InferredValueDecoder;
@@ -47,7 +48,9 @@ import io.trino.plugin.elasticsearch.decoders.RawJsonDecoder;
 import io.trino.plugin.elasticsearch.decoders.RealDecoder;
 import io.trino.plugin.elasticsearch.decoders.RowDecoder;
 import io.trino.plugin.elasticsearch.decoders.SmallintDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
 import io.trino.plugin.elasticsearch.decoders.TimestampDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampWithTimeZoneDecoder;
 import io.trino.plugin.elasticsearch.decoders.TinyintDecoder;
 import io.trino.plugin.elasticsearch.decoders.VarbinaryDecoder;
 import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
@@ -141,6 +144,7 @@ import static io.trino.plugin.elasticsearch.ElasticsearchQueryBuilder.buildSearc
 import static io.trino.plugin.elasticsearch.ElasticsearchSessionProperties.getFullTextPushdownMode;
 import static io.trino.plugin.elasticsearch.ElasticsearchSessionProperties.getKeywordSubfieldPushdownWithIgnoreAbove;
 import static io.trino.plugin.elasticsearch.ElasticsearchSessionProperties.isAggregationPushdownEnabled;
+import static io.trino.plugin.elasticsearch.ElasticsearchSessionProperties.isScalarScriptPushdownEnabled;
 import static io.trino.plugin.elasticsearch.ElasticsearchTableHandle.Type.QUERY;
 import static io.trino.plugin.elasticsearch.ElasticsearchTableHandle.Type.SCAN;
 import static io.trino.spi.StandardErrorCode.INVALID_FUNCTION_ARGUMENT;
@@ -150,11 +154,13 @@ import static io.trino.spi.expression.StandardFunctions.EQUAL_OPERATOR_FUNCTION_
 import static io.trino.spi.expression.StandardFunctions.LIKE_FUNCTION_NAME;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
+import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
 import static io.trino.spi.type.RealType.REAL;
 import static io.trino.spi.type.SmallintType.SMALLINT;
 import static io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS;
+import static io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
 import static io.trino.spi.type.Timestamps.MICROSECONDS_PER_MILLISECOND;
 import static io.trino.spi.type.TinyintType.TINYINT;
 import static io.trino.spi.type.VarbinaryType.VARBINARY;
@@ -759,8 +765,13 @@ public class ElasticsearchMetadata
             fields.add(columnHandle.predicateName());
         }));
         handle.aggregation().ifPresent(aggregation -> aggregation.groupingColumns().forEach(column -> {
-            fields.add(column.name());
-            fields.add(column.predicateName());
+            if (column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc) {
+                fields.add(bucketDesc.bucket().field());
+            }
+            else if (!(column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor)) {
+                fields.add(column.name());
+                fields.add(column.predicateName());
+            }
         }));
         fields.addAll(handle.regexes().keySet());
         fields.addAll(handle.prefixes().keySet());
@@ -947,8 +958,21 @@ public class ElasticsearchMetadata
         ImmutableList.Builder<ElasticsearchColumnHandle> groupingColumns = ImmutableList.builder();
         for (ColumnHandle columnHandle : groupingSets.get(0)) {
             ElasticsearchColumnHandle column = (ElasticsearchColumnHandle) columnHandle;
+            if (column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor) {
+                // Temporal buckets become composite date_histogram sources
+            }
+            else if (column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor) {
+                if (!isScalarScriptPushdownEnabled(session)
+                        || column.type().equals(REAL) || column.type().equals(DOUBLE)
+                        || !(isSupportedGroupingType(column.type())
+                        || column.type().equals(DATE)
+                        || column.type().equals(TIMESTAMP_MILLIS)
+                        || column.type().equals(TIMESTAMP_TZ_MILLIS))) {
+                    return Optional.empty();
+                }
+            }
             // Grouping keys become composite terms sources: the field must be aggregatable (doc_values), exact, and a type we can decode
-            if (BuiltinColumns.isBuiltinColumn(column.name()) || (!column.supportsQueryShapes() || !isAggregatable(column.elasticsearchType()))
+            else if (BuiltinColumns.isBuiltinColumn(column.name()) || (!column.supportsQueryShapes() || !isAggregatable(column.elasticsearchType()))
                     || column.elasticsearchType() instanceof ScaledFloatType
                     || column.type().equals(REAL) || column.type().equals(DOUBLE)
                     || !(isSupportedGroupingType(column.type()) || column.type().equals(TIMESTAMP_MILLIS))) {
@@ -1421,10 +1445,17 @@ public class ElasticsearchMetadata
             Map<String, ColumnHandle> assignments)
     {
         if (projections.stream().anyMatch(expression -> expression instanceof Call && !isSupportedIntegerWidening(expression))
-                && ElasticsearchSessionProperties.isScalarScriptPushdownEnabled(session) && !isPassthroughQuery((ElasticsearchTableHandle) handle) && ((ElasticsearchTableHandle) handle).aggregation().isEmpty()) {
-            Optional<ProjectionApplicationResult<ConnectorTableHandle>> expressions = applyExpressionProjection((ElasticsearchTableHandle) handle, projections, assignments);
-            if (expressions.isPresent()) {
-                return expressions;
+                && !isPassthroughQuery((ElasticsearchTableHandle) handle)
+                && ((ElasticsearchTableHandle) handle).aggregation().isEmpty()) {
+            Optional<ProjectionApplicationResult<ConnectorTableHandle>> temporalBuckets = applyTemporalBucketProjection(session, (ElasticsearchTableHandle) handle, projections, assignments);
+            if (temporalBuckets.isPresent()) {
+                return temporalBuckets;
+            }
+            if (isScalarScriptPushdownEnabled(session)) {
+                Optional<ProjectionApplicationResult<ConnectorTableHandle>> expressions = applyExpressionProjection(session, (ElasticsearchTableHandle) handle, projections, assignments);
+                if (expressions.isPresent()) {
+                    return expressions;
+                }
             }
         }
 
@@ -1516,7 +1547,66 @@ public class ElasticsearchMetadata
                 false));
     }
 
+    private static Optional<ProjectionApplicationResult<ConnectorTableHandle>> applyTemporalBucketProjection(
+            ConnectorSession session,
+            ElasticsearchTableHandle table,
+            List<ConnectorExpression> projections,
+            Map<String, ColumnHandle> assignments)
+    {
+        Map<String, ColumnHandle> outputColumns = new LinkedHashMap<>(assignments);
+        List<ConnectorExpression> output = new ArrayList<>();
+        boolean changed = false;
+        for (ConnectorExpression expression : projections) {
+            Optional<ElasticsearchTemporalBucket> matched = ElasticsearchTemporalBucketTranslator.matchBucket(session, expression, assignments);
+            if (matched.isEmpty()) {
+                output.add(expression);
+                continue;
+            }
+            ElasticsearchTemporalBucket bucket = matched.orElseThrow();
+            Optional<ElasticsearchTemporalBucketTranslator.ExtractedTimestamp> extracted = switch (expression) {
+                case Call call when call.getFunctionName().getName().equals("date_trunc") -> ElasticsearchTemporalBucketTranslator.extractTimestampInput(session, call.getArguments().get(1), assignments, false);
+                case Call call when call.getFunctionName().getName().equals("date") || call.getFunctionName().equals(CAST_FUNCTION_NAME) -> ElasticsearchTemporalBucketTranslator.extractTimestampInput(session, call.getArguments().get(0), assignments, false);
+                case Call call -> ElasticsearchTemporalBucketTranslator.extractTimestampInput(session, ((Call) ((Call) call.getArguments().get(2)).getArguments().get(1)).getArguments().get(2), assignments, false);
+                default -> Optional.empty();
+            };
+            if (extracted.isEmpty()) {
+                output.add(expression);
+                continue;
+            }
+            ElasticsearchColumnHandle baseColumn = extracted.orElseThrow().column();
+            String name = bucket.syntheticName();
+            var descriptor = new TemporalBucketDecoder.Descriptor(bucket, baseColumn.decoderDescriptor());
+            ElasticsearchColumnHandle column = new ElasticsearchColumnHandle(
+                    List.of(name),
+                    bucket.outputType(),
+                    new PrimitiveType("_temporal_bucket"),
+                    descriptor,
+                    false,
+                    false,
+                    false);
+            if ((outputColumns.containsKey(name) && !outputColumns.get(name).equals(column))
+                    || assignments.values().stream().map(ElasticsearchColumnHandle.class::cast).anyMatch(input -> input.remoteName().equals(name) && !input.equals(column))) {
+                output.add(expression);
+                continue;
+            }
+            outputColumns.put(name, column);
+            output.add(new Variable(name, bucket.outputType()));
+            changed = true;
+        }
+        if (!changed) {
+            return Optional.empty();
+        }
+        Set<String> needed = output.stream().flatMap(expression -> ConnectorExpressions.extractVariables(expression).stream()).map(Variable::getName).collect(toImmutableSet());
+        List<Assignment> resultAssignments = outputColumns.entrySet().stream()
+                .filter(entry -> needed.contains(entry.getKey()))
+                .map(entry -> new Assignment(entry.getKey(), entry.getValue(), ((ElasticsearchColumnHandle) entry.getValue()).type()))
+                .toList();
+        Set<ElasticsearchColumnHandle> columns = resultAssignments.stream().map(assignment -> (ElasticsearchColumnHandle) assignment.getColumn()).collect(toImmutableSet());
+        return Optional.of(new ProjectionApplicationResult<>(table.withColumns(columns), output, resultAssignments, false));
+    }
+
     private static Optional<ProjectionApplicationResult<ConnectorTableHandle>> applyExpressionProjection(
+            ConnectorSession session,
             ElasticsearchTableHandle table,
             List<ConnectorExpression> projections,
             Map<String, ColumnHandle> assignments)
@@ -1528,21 +1618,23 @@ public class ElasticsearchMetadata
             Map<Variable, ElasticsearchColumnHandle> inputs = new LinkedHashMap<>();
             boolean valid = expression instanceof Call && !isSupportedIntegerWidening(expression);
             for (Variable variable : ConnectorExpressions.extractVariables(expression)) {
-                if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column) || column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor) {
+                if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column)
+                        || column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor
+                        || column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor) {
                     valid = false;
                     break;
                 }
                 inputs.put(variable, column);
             }
             Optional<ElasticsearchExpressionScriptTranslator.Projection> compiled = valid
-                    ? ElasticsearchExpressionScriptTranslator.translateProjection(expression, inputs, ElasticsearchPredicateCompositionPolicy.DEFAULT)
+                    ? ElasticsearchExpressionScriptTranslator.translateProjection(expression, inputs, ElasticsearchPredicateCompositionPolicy.DEFAULT, session.getTimeZoneKey())
                     : Optional.empty();
             if (compiled.isEmpty()) {
                 output.add(expression);
                 continue;
             }
             var projection = compiled.orElseThrow();
-            String name = "__trino_expr_" + Hashing.sha256().hashString(projection.source() + projection.type() + new TreeMap<>(projection.parameters()), UTF_8);
+            String name = "__trino_expr_" + Hashing.sha256().hashString(projection.source() + projection.type() + projection.constantZone().orElse("") + new TreeMap<>(projection.parameters()), UTF_8);
             Type type = projection.type();
             DecoderDescriptor decoder;
             if (type.equals(TINYINT)) {
@@ -1565,6 +1657,15 @@ public class ElasticsearchMetadata
             }
             else if (type.equals(BOOLEAN)) {
                 decoder = new BooleanDecoder.Descriptor(name);
+            }
+            else if (type.equals(DATE)) {
+                decoder = new DateDecoder.Descriptor(name);
+            }
+            else if (type.equals(TIMESTAMP_MILLIS)) {
+                decoder = new TimestampDecoder.Descriptor(name);
+            }
+            else if (type.equals(TIMESTAMP_TZ_MILLIS)) {
+                decoder = new TimestampWithTimeZoneDecoder.Descriptor(name, projection.constantZone().orElseThrow());
             }
             else {
                 decoder = new VarcharDecoder.Descriptor(name);

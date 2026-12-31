@@ -18,6 +18,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.trino.plugin.elasticsearch.decoders.ArrayDecoder;
 import io.trino.plugin.elasticsearch.decoders.BigintDecoder;
 import io.trino.plugin.elasticsearch.decoders.BooleanDecoder;
+import io.trino.plugin.elasticsearch.decoders.DateDecoder;
 import io.trino.plugin.elasticsearch.decoders.Decoder;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
@@ -31,7 +32,9 @@ import io.trino.plugin.elasticsearch.decoders.RowDecoder;
 import io.trino.plugin.elasticsearch.decoders.ScoreColumnDecoder;
 import io.trino.plugin.elasticsearch.decoders.SmallintDecoder;
 import io.trino.plugin.elasticsearch.decoders.SourceColumnDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
 import io.trino.plugin.elasticsearch.decoders.TimestampDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampWithTimeZoneDecoder;
 import io.trino.plugin.elasticsearch.decoders.TinyintDecoder;
 import io.trino.plugin.elasticsearch.decoders.VarbinaryDecoder;
 import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
@@ -43,6 +46,7 @@ import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
         @JsonSubTypes.Type(value = ArrayDecoder.Descriptor.class, name = "array"),
         @JsonSubTypes.Type(value = BigintDecoder.Descriptor.class, name = "bigint"),
         @JsonSubTypes.Type(value = BooleanDecoder.Descriptor.class, name = "boolean"),
+        @JsonSubTypes.Type(value = DateDecoder.Descriptor.class, name = "date"),
         @JsonSubTypes.Type(value = DoubleDecoder.Descriptor.class, name = "double"),
         @JsonSubTypes.Type(value = ExpressionDecoder.Descriptor.class, name = "expression"),
         @JsonSubTypes.Type(value = IdColumnDecoder.Descriptor.class, name = "idColumn"),
@@ -55,7 +59,9 @@ import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
         @JsonSubTypes.Type(value = ScoreColumnDecoder.Descriptor.class, name = "scoreColumn"),
         @JsonSubTypes.Type(value = SmallintDecoder.Descriptor.class, name = "smallint"),
         @JsonSubTypes.Type(value = SourceColumnDecoder.Descriptor.class, name = "sourceColumn"),
+        @JsonSubTypes.Type(value = TemporalBucketDecoder.Descriptor.class, name = "temporalBucket"),
         @JsonSubTypes.Type(value = TimestampDecoder.Descriptor.class, name = "timestamp"),
+        @JsonSubTypes.Type(value = TimestampWithTimeZoneDecoder.Descriptor.class, name = "timestampWithTimeZone"),
         @JsonSubTypes.Type(value = TinyintDecoder.Descriptor.class, name = "tinyint"),
         @JsonSubTypes.Type(value = VarbinaryDecoder.Descriptor.class, name = "varbinary"),
         @JsonSubTypes.Type(value = VarcharDecoder.Descriptor.class, name = "varchar"),

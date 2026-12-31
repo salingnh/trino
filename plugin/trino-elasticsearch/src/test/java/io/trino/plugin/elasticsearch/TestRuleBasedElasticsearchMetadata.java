@@ -330,6 +330,55 @@ public class TestRuleBasedElasticsearchMetadata
     }
 
     @Test
+    public void testTemporalBucketProjectionAggregationAndTopNPolicy()
+    {
+        ElasticsearchColumnHandle ts = new ElasticsearchColumnHandle(
+                List.of("ts"),
+                io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS,
+                new IndexMetadata.DateTimeType(List.of()),
+                new io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor("ts"),
+                true);
+        Variable tsVar = new Variable("ts", io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS);
+        Call trunc = new Call(
+                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                new FunctionName("date_trunc"),
+                List.of(
+                        new Constant(utf8Slice("month"), VARCHAR),
+                        new Call(
+                                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                                new FunctionName("at_timezone"),
+                                List.of(
+                                        new Call(io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS, new FunctionName("$cast"), List.of(tsVar)),
+                                        new Constant(utf8Slice("Asia/Ho_Chi_Minh"), VARCHAR)))));
+
+        // applyProjection pushes the temporal bucket as a synthetic column
+        var projected = metadata.applyProjection(session, emptyTable(), List.of(trunc), Map.of("ts", ts)).orElseThrow();
+        assertThat(projected.getProjections()).singleElement().isInstanceOf(Variable.class);
+        ElasticsearchColumnHandle bucketColumn = (ElasticsearchColumnHandle) projected.getAssignments().getFirst().getColumn();
+        Variable bucketVar = (Variable) projected.getProjections().getFirst();
+        ElasticsearchTableHandle projectedTable = (ElasticsearchTableHandle) projected.getHandle();
+
+        // Fixed-point: re-running applyProjection on the projected Variable is a no-op
+        assertThat(metadata.applyProjection(session, projectedTable, List.of(bucketVar), Map.of(bucketVar.getName(), bucketColumn))).isEmpty();
+
+        // applyTopN rejects synthetic bucket column
+        assertThat(metadata.applyTopN(session, projectedTable, 5, List.of(new SortItem(bucketVar.getName(), SortOrder.ASC_NULLS_LAST)), Map.of(bucketVar.getName(), bucketColumn))).isEmpty();
+
+        // applyAggregation accepts synthetic bucket column
+        AggregateFunction count = new AggregateFunction("count", BIGINT, List.of(), List.of(), false, Optional.empty());
+        var aggregated = metadata.applyAggregation(session, projectedTable, List.of(count), Map.of(bucketVar.getName(), bucketColumn), List.of(List.of(bucketColumn))).orElseThrow();
+        ElasticsearchTableHandle aggregatedTable = (ElasticsearchTableHandle) aggregated.getHandle();
+        assertThat(aggregatedTable.aggregation().orElseThrow().groupingColumns()).containsExactly(bucketColumn);
+
+        // Disabled aggregation_pushdown_enabled blocks aggregation pushdown
+        var aggDisabled = TestingConnectorSession.builder()
+                .setPropertyMetadata(new ElasticsearchSessionProperties(new ElasticsearchConfig()).getSessionProperties())
+                .setPropertyValues(Map.of("aggregation_pushdown_enabled", false))
+                .build();
+        assertThat(metadata.applyAggregation(aggDisabled, projectedTable, List.of(count), Map.of(bucketVar.getName(), bucketColumn), List.of(List.of(bucketColumn)))).isEmpty();
+    }
+
+    @Test
     public void testOverBudgetFinalLeafCompositionRemainsLocal()
     {
         ElasticsearchRemotePredicate existing = new ElasticsearchRemotePredicate.Or(IntStream.range(0, 1_000)

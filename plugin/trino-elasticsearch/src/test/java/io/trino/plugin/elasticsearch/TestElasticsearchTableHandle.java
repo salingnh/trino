@@ -166,4 +166,35 @@ public class TestElasticsearchTableHandle
 
         assertThat(handle.remotePredicate()).isEmpty();
     }
+
+    @Test
+    public void testTemporalDecoderDescriptorsJsonRoundTrip()
+    {
+        JsonMapper mapper = new JsonMapperProvider().get();
+        mapper.registerModule(new com.fasterxml.jackson.databind.module.SimpleModule()
+                .addDeserializer(io.trino.spi.type.Type.class, new io.trino.type.TypeDeserializer(io.trino.type.InternalTypeManager.TESTING_TYPE_MANAGER)));
+        JsonCodec<DecoderDescriptor> codec = new JsonCodecFactory(mapper).jsonCodec(DecoderDescriptor.class);
+
+        DecoderDescriptor dateDesc = new io.trino.plugin.elasticsearch.decoders.DateDecoder.Descriptor("d");
+        assertThat(codec.fromJson(codec.toJson(dateDesc))).isEqualTo(dateDesc);
+
+        DecoderDescriptor tzDesc = new io.trino.plugin.elasticsearch.decoders.TimestampWithTimeZoneDecoder.Descriptor("tz", "Asia/Ho_Chi_Minh");
+        assertThat(codec.fromJson(codec.toJson(tzDesc))).isEqualTo(tzDesc);
+
+        ElasticsearchTemporalBucket bucket = new ElasticsearchTemporalBucket(
+                "ts",
+                ImmutableList.of("ts"),
+                ElasticsearchTemporalBucket.Kind.DATE_TRUNC,
+                ElasticsearchTemporalBucket.CalendarUnit.MONTH,
+                "Asia/Ho_Chi_Minh",
+                Optional.of("Asia/Ho_Chi_Minh"),
+                0L,
+                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
+        DecoderDescriptor bucketDesc = new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(
+                bucket,
+                new io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor("ts"));
+        String bucketJson = codec.toJson(bucketDesc);
+        assertThat(bucketJson).contains("\"@type\":\"temporalBucket\"");
+        assertThat(codec.fromJson(bucketJson)).isEqualTo(bucketDesc);
+    }
 }

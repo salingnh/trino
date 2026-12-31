@@ -21,6 +21,7 @@ import io.trino.plugin.elasticsearch.decoders.Decoder;
 import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.InferredValueDecoder;
 import io.trino.plugin.elasticsearch.decoders.RowDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
 import io.trino.spi.Page;
 import io.trino.spi.TrinoException;
 import io.trino.spi.block.Block;
@@ -118,9 +119,12 @@ public class ScanQueryPageSource
                 .toArray(BlockBuilder[]::new);
 
         List<String> requiredFields = columns.stream()
-                .map(ElasticsearchColumnHandle::name)
+                .filter(column -> !(column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor))
+                .map(column -> column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc
+                        ? bucketDesc.bucket().field()
+                        : column.name())
                 .filter(name -> !isBuiltinColumn(name))
-                .filter(name -> columns.stream().noneMatch(column -> column.name().equals(name) && column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor))
+                .distinct()
                 .collect(toList());
 
         this.iterator = new SearchExecution(
@@ -177,11 +181,14 @@ public class ScanQueryPageSource
 
             for (int i = 0; i < decoders.size(); i++) {
                 ElasticsearchColumnHandle columnHandle = columns.get(i);
+                List<String> sourcePath = columnHandle.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc
+                        ? bucketDesc.bucket().sourcePath()
+                        : columnHandle.path();
                 try {
-                    Map<String, Object> parent = resolveField(source, columnHandle);
+                    Map<String, Object> parent = resolveField(source, sourcePath);
                     decoders.get(i).decode(
                             document,
-                            () -> parent == null ? null : getField(parent, columnHandle.path().getLast()),
+                            () -> parent == null ? null : getField(parent, sourcePath.getLast()),
                             columnBuilders[i]);
                 }
                 catch (TrinoException e) {
@@ -223,14 +230,14 @@ public class ScanQueryPageSource
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> resolveField(Map<String, Object> document, ElasticsearchColumnHandle columnHandle)
+    private static Map<String, Object> resolveField(Map<String, Object> document, List<String> path)
     {
         Map<String, Object> current = document;
-        for (int i = 0; current != null && i < columnHandle.path().size() - 1; i++) {
-            String name = columnHandle.path().get(i);
+        for (int i = 0; current != null && i < path.size() - 1; i++) {
+            String name = path.get(i);
             Object value = getField(current, name);
             if (value != null && !(value instanceof Map<?, ?>)) {
-                throw new TrinoException(TYPE_MISMATCH, format("Expected object for field '%s', found %s", String.join(".", columnHandle.path().subList(0, i + 1)), value.getClass().getSimpleName()));
+                throw new TrinoException(TYPE_MISMATCH, format("Expected object for field '%s', found %s", String.join(".", path.subList(0, i + 1)), value.getClass().getSimpleName()));
             }
             current = (Map<String, Object>) value;
         }
@@ -274,6 +281,12 @@ public class ScanQueryPageSource
         if (decoder instanceof InferredValueDecoder.Descriptor) {
             return;
         }
+        if (decoder instanceof TemporalBucketDecoder.Descriptor bucketDesc) {
+            if (!(bucketDesc.sourceDecoder() instanceof InferredValueDecoder.Descriptor)) {
+                result.put(bucketDesc.bucket().field(), TIMESTAMP_MILLIS);
+            }
+            return;
+        }
         if (type instanceof RowType rowType && decoder instanceof RowDecoder.Descriptor rowDecoder) {
             List<RowType.Field> fields = rowType.getFields();
             List<RowDecoder.NameAndDescriptor> descriptors = rowDecoder.getFields();
@@ -297,6 +310,10 @@ public class ScanQueryPageSource
 
     private static void collectInferredDocValueFields(ImmutableList.Builder<DocValueField> result, String fieldName, Type type, DecoderDescriptor decoder)
     {
+        if (decoder instanceof TemporalBucketDecoder.Descriptor bucketDesc) {
+            collectInferredDocValueFields(result, bucketDesc.bucket().field(), TIMESTAMP_MILLIS, bucketDesc.sourceDecoder());
+            return;
+        }
         if (decoder instanceof InferredValueDecoder.Descriptor inferred) {
             if (inferred.scalarMode().usesDocValues()) {
                 result.add(new DocValueField(fieldName, type.equals(TIMESTAMP_MILLIS) ? Optional.of("epoch_millis") : Optional.empty()));
