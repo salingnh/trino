@@ -17,6 +17,7 @@ import io.trino.plugin.elasticsearch.client.IndexMetadata.DateTimeType;
 import io.trino.plugin.elasticsearch.client.IndexMetadata.PrimitiveType;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor;
 import io.trino.plugin.elasticsearch.decoders.VarbinaryDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.expression.Call;
@@ -27,6 +28,8 @@ import io.trino.spi.expression.Lambda;
 import io.trino.spi.expression.Variable;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.FunctionType;
+import io.trino.spi.type.TimeZoneKey;
+import io.trino.spi.type.TimestampWithTimeZoneType;
 import io.trino.spi.type.Type;
 import org.junit.jupiter.api.Test;
 
@@ -276,6 +279,77 @@ class TestElasticsearchExpressionScriptTranslator
         assertThat(projection.runtimeType()).isEqualTo("double");
         assertThat(projection.source()).contains("emit(result)", "sqlTranscendental(");
         assertThat(ElasticsearchExpressionScriptTranslator.translateProjection(call(DOUBLE, "unregistered", value), Map.of(value, column), ElasticsearchPredicateCompositionPolicy.DEFAULT)).isEmpty();
+    }
+
+    @Test
+    void testTemporalComponentsAtTimeZoneAndDateCastProjections()
+    {
+        Variable ts = new Variable("ts", TIMESTAMP_MILLIS);
+        var tsColumn = new ElasticsearchColumnHandle(
+                List.of("ts"),
+                TIMESTAMP_MILLIS,
+                new DateTimeType(List.of()),
+                new Descriptor("ts"),
+                true);
+        var tz = TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
+        var utc = TimeZoneKey.UTC_KEY;
+        ConnectorExpression zoned = call(tz, "at_timezone", call(tz, "$cast", ts), text("Asia/Ho_Chi_Minh"));
+
+        // quarter(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        var quarter = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(BIGINT, "quarter", zoned),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(quarter.runtimeType()).isEqualTo("long");
+        assertThat(quarter.source()).contains("sqlToTimestampTz(", "sqlAtTimeZone(", "sqlTemporal(", ", 10, 0, 1)");
+
+        // week(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        var week = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(BIGINT, "week", zoned),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(week.runtimeType()).isEqualTo("long");
+        assertThat(week.source()).contains(", 11, 0, 1)");
+
+        // mod(day_of_week(ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), 7) + 1
+        var sundayDow = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(BIGINT, "$add", call(BIGINT, "mod", call(BIGINT, "day_of_week", zoned), new Constant(7L, BIGINT)), new Constant(1L, BIGINT)),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(sundayDow.runtimeType()).isEqualTo("long");
+
+        // CAST(ts AS DATE) and date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        var dateCast = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(DATE, "$cast", ts),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(dateCast.runtimeType()).isEqualTo("long");
+        assertThat(dateCast.source()).contains("sqlTimestampToDate(");
+
+        var zonedDate = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(DATE, "date", zoned),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(zonedDate.runtimeType()).isEqualTo("long");
+        assertThat(zonedDate.source()).contains("sqlTimestampTzToDate(");
+
+        // Sunday-start week on non-fixed-offset zone emits UTC epochMillis and preserves constantZone
+        var sundayWeek = ElasticsearchExpressionScriptTranslator.translateProjection(
+                call(tz, "date_add", text("day"), new Constant(-1L, BIGINT), call(tz, "date_trunc", text("week"), call(tz, "date_add", text("day"), new Constant(1L, BIGINT), zoned))),
+                Map.of(ts, tsColumn),
+                ElasticsearchPredicateCompositionPolicy.DEFAULT,
+                utc).orElseThrow();
+        assertThat(sundayWeek.runtimeType()).isEqualTo("long");
+        assertThat(sundayWeek.constantZone()).contains("Asia/Ho_Chi_Minh");
+        assertThat(sundayWeek.source())
+                .contains("sqlFloorDiv(")
+                .doesNotContain("Math.floorDiv")
+                .contains("emit(((List) result).get(0))");
     }
 
     private static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(Call source)

@@ -29,12 +29,18 @@ import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.DynamicFilter;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.type.DateTimeEncoding;
+import io.trino.spi.type.DateType;
+import io.trino.spi.type.TimeZoneKey;
+import io.trino.spi.type.TimestampWithTimeZoneType;
 import io.trino.testing.TestingConnectorSession;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -479,6 +485,134 @@ public class TestElasticsearchPageSourceDiagnostics
             var request = json.readTree(server.searchBodies.getLast());
             assertThat(request.path("aggs").path("groups").path("composite").path("after")).isEqualTo(json.readTree(after));
             assertThat(source.isFinished()).isTrue();
+        }
+    }
+
+    @Test
+    public void testTemporalBucketAndRuntimeFieldCompositeAggregationAndScanFallback()
+            throws Exception
+    {
+        String zone = "Asia/Ho_Chi_Minh";
+        long keyMillis = Instant.parse("2024-12-31T17:00:00Z").toEpochMilli();
+        var dateBucket = new ElasticsearchTemporalBucket(
+                "ts",
+                List.of("ts"),
+                ElasticsearchTemporalBucket.Kind.CAST_TO_DATE,
+                ElasticsearchTemporalBucket.CalendarUnit.DAY,
+                zone,
+                Optional.of(zone),
+                0L,
+                DateType.DATE);
+        var monthBucket = new ElasticsearchTemporalBucket(
+                "ts",
+                List.of("ts"),
+                ElasticsearchTemporalBucket.Kind.DATE_TRUNC,
+                ElasticsearchTemporalBucket.CalendarUnit.MONTH,
+                zone,
+                Optional.of(zone),
+                0L,
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
+        var dateCol = new ElasticsearchColumnHandle(
+                List.of(dateBucket.syntheticName()),
+                DateType.DATE,
+                new PrimitiveType("_temporal_bucket"),
+                new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(dateBucket, new TimestampDecoder.Descriptor("ts")),
+                false,
+                false,
+                false);
+        var monthCol = new ElasticsearchColumnHandle(
+                List.of(monthBucket.syntheticName()),
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                new PrimitiveType("_temporal_bucket"),
+                new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(monthBucket, new TimestampDecoder.Descriptor("ts")),
+                false,
+                false,
+                false);
+        var runtimeTzCol = new ElasticsearchColumnHandle(
+                List.of("__trino_expr_sunday"),
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                new PrimitiveType("long"),
+                new io.trino.plugin.elasticsearch.decoders.ExpressionDecoder.Descriptor(
+                        "__trino_expr_sunday",
+                        "long",
+                        "emit(1735664400000L);",
+                        Map.of(),
+                        new io.trino.plugin.elasticsearch.decoders.TimestampWithTimeZoneDecoder.Descriptor("__trino_expr_sunday", zone)),
+                false,
+                false,
+                false);
+        var countAgg = new ElasticsearchAggregate("agg_0", ElasticsearchAggregate.Function.COUNT_ALL, Optional.empty(), BIGINT);
+        var countCol = new ElasticsearchColumnHandle(List.of("agg_0"), BIGINT, new PrimitiveType("_aggregation"), new BigintDecoder.Descriptor("agg_0"), false);
+        var grouping = List.of(dateCol, monthCol, runtimeTzCol);
+        var outputs = List.of(dateCol, monthCol, runtimeTzCol, countCol);
+        var aggTable = new ElasticsearchTableHandle(
+                SCAN,
+                "default",
+                "events",
+                TABLE.constraint(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                Optional.empty(),
+                OptionalLong.empty(),
+                List.of(),
+                Set.copyOf(outputs),
+                Optional.of(new ElasticsearchAggregation(grouping, List.of(countAgg))));
+
+        try (SearchServer server = new SearchServer("42", false, false);
+                var source = new AggregationQueryPageSource(server.client, aggTable, outputs, server.diagnostics, 1)) {
+            String keyJson = "{\"g0\":" + keyMillis + ",\"g1\":" + keyMillis + ",\"g2\":" + keyMillis + "}";
+            server.aggregationResponse = "{\"timed_out\":false,\"_shards\":{\"failed\":0},\"aggregations\":{\"groups\":{\"buckets\":[{\"key\":" + keyJson + ",\"doc_count\":5}],\"after_key\":" + keyJson + "}}}";
+            var page = source.getNextSourcePage();
+            assertThat(page.getPositionCount()).isEqualTo(1);
+            assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 0)))
+                    .isEqualTo(LocalDate.of(2025, 1, 1));
+            assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
+                    .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
+            assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(2), 0))
+                    .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
+            assertThat(BIGINT.getLong(page.getBlock(3), 0)).isEqualTo(5L);
+
+            server.aggregationResponse = "{\"timed_out\":false,\"_shards\":{\"failed\":0},\"aggregations\":{\"groups\":{\"buckets\":[{\"key\":{\"g0\":null,\"g1\":null,\"g2\":null},\"doc_count\":2}]}}}";
+            var nullPage = source.getNextSourcePage();
+            assertThat(nullPage.getBlock(0).isNull(0)).isTrue();
+            assertThat(nullPage.getBlock(1).isNull(0)).isTrue();
+            assertThat(nullPage.getBlock(2).isNull(0)).isTrue();
+            assertThat(BIGINT.getLong(nullPage.getBlock(3), 0)).isEqualTo(2L);
+            assertThat(source.isFinished()).isTrue();
+
+            var json = JsonMapper.builder().build();
+            var firstRequest = json.readTree(server.searchBodies.get(0));
+            var sources = firstRequest.path("aggs").path("groups").path("composite").path("sources");
+            assertThat(sources.get(0).path("g0").path("date_histogram").path("calendar_interval").asText()).isEqualTo("day");
+            assertThat(sources.get(0).path("g0").path("date_histogram").path("time_zone").asText()).isEqualTo(zone);
+            assertThat(sources.get(0).path("g0").path("date_histogram").path("missing_bucket").asBoolean()).isTrue();
+            assertThat(sources.get(1).path("g1").path("date_histogram").path("calendar_interval").asText()).isEqualTo("month");
+            assertThat(sources.get(2).path("g2").path("terms").path("field").asText()).isEqualTo("__trino_expr_sunday");
+            assertThat(firstRequest.path("runtime_mappings").has("__trino_expr_sunday")).isTrue();
+            var secondRequest = json.readTree(server.searchBodies.get(1));
+            assertThat(secondRequest.path("aggs").path("groups").path("composite").path("after")).isEqualTo(json.readTree(keyJson));
+        }
+
+        // Scan fallback: requests docvalue_fields on physical field "ts", never synthetic bucket name, and decodes via TemporalBucketDecoder
+        var scanColumns = List.of(dateCol, monthCol);
+        var scanTable = TABLE.withColumns(Set.copyOf(scanColumns));
+        try (SearchServer server = new SearchServer("42", false, false, false)) {
+            server.initialSearchResponse = "{\"hits\":{\"hits\":[{\"_id\":\"1\",\"fields\":{\"ts\":[\"2024-12-31T17:00:00.000Z\"]},\"_source\":{}},{\"_id\":\"2\",\"_source\":{\"ts\":\"2024-12-31T16:59:59.999Z\"}}]}}";
+            try (var scan = new ScanQueryPageSource(server.client, TESTING_TYPE_MANAGER, scanTable, new ElasticsearchSplit("events", 0, Optional.empty()), scanColumns, server.diagnostics)) {
+                var page = scan.getNextSourcePage();
+                assertThat(page.getPositionCount()).isEqualTo(2);
+                assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 0)))
+                        .isEqualTo(LocalDate.of(2025, 1, 1));
+                assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 1)))
+                        .isEqualTo(LocalDate.of(2024, 12, 31));
+                assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
+                        .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
+                var requestBody = server.searchBodies.getFirst();
+                assertThat(requestBody).contains("\"ts\"");
+                assertThat(requestBody).doesNotContain(dateBucket.syntheticName());
+                assertThat(requestBody).doesNotContain(monthBucket.syntheticName());
+            }
         }
     }
 

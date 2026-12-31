@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import io.trino.Session;
+import io.trino.spi.type.TimeZoneKey;
 import io.trino.spi.type.VarcharType;
 import io.trino.sql.planner.plan.AggregationNode;
 import io.trino.sql.planner.plan.FilterNode;
@@ -457,6 +458,155 @@ public abstract class BaseElasticsearchConnectorTest
         assertQuerySucceeds("SHOW STATS FOR " + indexName);
 
         deleteIndex(indexName);
+    }
+
+    @Test
+    public void testTemporalBucketAndTimeZonePushdown()
+            throws IOException
+    {
+        String indexName = "temporal_bucket_" + randomNameSuffix();
+        @Language("JSON")
+        String properties =
+                """
+                {
+                  "properties": {
+                    "id": { "type": "keyword" },
+                    "category": { "type": "keyword" },
+                    "ts": { "type": "date" },
+                    "amount": { "type": "double" },
+                    "qty": { "type": "integer" }
+                  }
+                }
+                """;
+        createIndex(indexName, properties);
+        try {
+            List<Map<String, Object>> docs = List.of(
+                    Map.of("id", "1", "category", "a", "ts", "2024-12-31T16:59:59.999Z", "amount", 10.5, "qty", 1),
+                    Map.of("id", "2", "category", "a", "ts", "2024-12-31T17:00:00.000Z", "amount", 20.0, "qty", 2),
+                    Map.of("id", "3", "category", "b", "ts", "2024-02-29T12:34:56.789Z", "amount", 30.25, "qty", 3),
+                    Map.of("id", "4", "category", "b", "ts", "2020-12-31T23:00:00.000Z", "amount", 5.0, "qty", 4),
+                    Map.of("id", "5", "category", "a", "ts", "2021-01-01T00:00:00.000Z", "amount", 7.5, "qty", 5),
+                    Map.of("id", "6", "category", "c", "ts", "2024-12-30T00:00:00.000Z", "amount", 11.0, "qty", 6),
+                    Map.of("id", "7", "category", "c", "ts", "2024-03-10T06:30:00.000Z", "amount", 12.0, "qty", 7),
+                    Map.of("id", "8", "category", "c", "ts", "2024-03-10T07:30:00.000Z", "amount", 13.0, "qty", 8),
+                    Map.of("id", "9", "category", "d", "ts", "2024-11-03T05:30:00.000Z", "amount", 14.0, "qty", 9),
+                    Map.of("id", "10", "category", "d", "ts", "2024-11-03T06:30:00.000Z", "amount", 15.0, "qty", 10),
+                    Map.of("id", "11", "category", "e", "ts", "1969-12-31T23:59:59.999Z", "amount", 16.0, "qty", 11),
+                    Map.of("id", "12", "category", "e", "amount", 1.0, "qty", 12));
+            for (Map<String, Object> doc : docs) {
+                index(indexName, doc);
+            }
+            Map<String, Object> explicitNull = new HashMap<>();
+            explicitNull.put("id", "13");
+            explicitNull.put("category", "e");
+            explicitNull.put("ts", null);
+            explicitNull.put("amount", 2.0);
+            explicitNull.put("qty", 13);
+            index(indexName, explicitNull);
+
+            Session pushed = Session.builder(getSession())
+                    .setTimeZoneKey(TimeZoneKey.UTC_KEY)
+                    .setCatalogSessionProperty("elasticsearch", "aggregation_pushdown_enabled", "true")
+                    .setCatalogSessionProperty("elasticsearch", "scalar_script_pushdown_enabled", "true")
+                    .build();
+            Session local = Session.builder(pushed)
+                    .setSystemProperty("allow_pushdown_into_connectors", "false")
+                    .build();
+
+            // Tier 1: date(ts), CAST(ts AS date), date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            for (String bucketExpr : List.of(
+                    "date(ts)",
+                    "CAST(ts AS date)",
+                    "date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "CAST(ts AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date)")) {
+                String sql = "SELECT " + bucketExpr + ", count(*), sum(amount), avg(amount), min(qty), max(qty), approx_distinct(category) FROM " + indexName + " GROUP BY 1";
+                assertEqualsIgnoreOrder(computeActual(pushed, sql).getMaterializedRows(), computeActual(local, sql).getMaterializedRows(), sql);
+                assertThat(query(pushed, sql)).isFullyPushedDown();
+            }
+
+            // Tier 1: date_trunc for all 8 calendar units with and without AT TIME ZONE
+            for (String unit : List.of("second", "minute", "hour", "day", "week", "month", "quarter", "year")) {
+                for (String input : List.of("ts", "ts AT TIME ZONE 'Asia/Ho_Chi_Minh'", "ts AT TIME ZONE 'America/New_York'")) {
+                    String sql = "SELECT date_trunc('" + unit + "', " + input + "), count(*), sum(amount) FROM " + indexName + " GROUP BY 1";
+                    assertEqualsIgnoreOrder(computeActual(pushed, sql).getMaterializedRows(), computeActual(local, sql).getMaterializedRows(), sql);
+                    assertThat(query(pushed, sql)).isFullyPushedDown();
+                }
+            }
+
+            // Mixed date_histogram + terms
+            String mixedSql = "SELECT date_trunc('month', ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), category, count(*) FROM " + indexName + " GROUP BY 1, 2";
+            assertEqualsIgnoreOrder(computeActual(pushed, mixedSql).getMaterializedRows(), computeActual(local, mixedSql).getMaterializedRows(), mixedSql);
+            assertThat(query(pushed, mixedSql)).isFullyPushedDown();
+
+            // Sunday-start week (Tier 1 for fixed offset, Tier 2 runtime_mappings for non-fixed/DST zones)
+            for (String tz : List.of("UTC", "+07:00", "Asia/Ho_Chi_Minh", "America/New_York")) {
+                String expr = "date_add('day', -1, date_trunc('week', date_add('day', 1, ts AT TIME ZONE '" + tz + "')))";
+                String sql = "SELECT " + expr + ", count(*) FROM " + indexName + " GROUP BY 1";
+                assertEqualsIgnoreOrder(computeActual(pushed, sql).getMaterializedRows(), computeActual(local, sql).getMaterializedRows(), sql);
+                assertThat(query(pushed, sql)).isFullyPushedDown();
+            }
+
+            // Tier 2: temporal components via runtime_mappings + composite terms
+            for (String component : List.of(
+                    "quarter(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "week(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "week_of_year(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "day_of_week(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "mod(day_of_week(ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), 7) + 1",
+                    "year(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "month(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "day(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "hour(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "minute(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "second(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
+                    "quarter(ts)",
+                    "week(ts)")) {
+                String sql = "SELECT " + component + ", count(*) FROM " + indexName + " GROUP BY 1";
+                assertEqualsIgnoreOrder(computeActual(pushed, sql).getMaterializedRows(), computeActual(local, sql).getMaterializedRows(), sql);
+                assertThat(query(pushed, sql)).isFullyPushedDown();
+            }
+
+            // Native range filter rewrite (with and without GROUP BY)
+            for (String filterSql : List.of(
+                    "SELECT id FROM " + indexName + " WHERE date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') = DATE '2025-01-01'",
+                    "SELECT id FROM " + indexName + " WHERE date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN DATE '2024-02-29' AND DATE '2024-12-31'",
+                    "SELECT id FROM " + indexName + " WHERE date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') IN (DATE '2024-12-31', DATE '2025-01-01')",
+                    "SELECT id FROM " + indexName + " WHERE date_trunc('month', ts AT TIME ZONE 'Asia/Ho_Chi_Minh') = TIMESTAMP '2025-01-01 00:00:00.000 Asia/Ho_Chi_Minh'",
+                    "SELECT id FROM " + indexName + " WHERE date_trunc('day', ts AT TIME ZONE 'Asia/Ho_Chi_Minh') >= TIMESTAMP '2025-01-01 00:00:00.000 UTC'",
+                    "SELECT id FROM " + indexName + " WHERE date(ts AT TIME ZONE 'America/New_York') = DATE '2024-11-03'",
+                    "SELECT id FROM " + indexName + " WHERE year(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') = 2025",
+                    "SELECT date_trunc('day', ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), count(*) FROM " + indexName
+                            + " WHERE date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') >= DATE '2024-12-30' GROUP BY 1")) {
+                assertEqualsIgnoreOrder(computeActual(pushed, filterSql).getMaterializedRows(), computeActual(local, filterSql).getMaterializedRows(), filterSql);
+                assertThat(query(pushed, filterSql)).isFullyPushedDown();
+            }
+
+            // Scan fallback (no GROUP BY, and unsupported DISTINCT aggregate)
+            String scanSql = "SELECT id, date_trunc('month', ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh') FROM " + indexName;
+            assertEqualsIgnoreOrder(computeActual(pushed, scanSql).getMaterializedRows(), computeActual(local, scanSql).getMaterializedRows(), scanSql);
+
+            String distinctFallbackSql = "SELECT date_trunc('month', ts AT TIME ZONE 'Asia/Ho_Chi_Minh'), count(DISTINCT category) FROM " + indexName + " GROUP BY 1";
+            assertEqualsIgnoreOrder(computeActual(pushed, distinctFallbackSql).getMaterializedRows(), computeActual(local, distinctFallbackSql).getMaterializedRows(), distinctFallbackSql);
+            assertThat(query(pushed, distinctFallbackSql)).isNotFullyPushedDown(AggregationNode.class);
+
+            // Non-UTC session timezone (+07:00)
+            Session plus7Session = Session.builder(pushed)
+                    .setTimeZoneKey(TimeZoneKey.getTimeZoneKey("+07:00"))
+                    .build();
+            Session plus7Local = Session.builder(plus7Session)
+                    .setSystemProperty("allow_pushdown_into_connectors", "false")
+                    .build();
+            String plus7Sql = "SELECT date_trunc('day', ts AT TIME ZONE '+09:00'), count(*) FROM " + indexName + " GROUP BY 1";
+            assertEqualsIgnoreOrder(computeActual(plus7Session, plus7Sql).getMaterializedRows(), computeActual(plus7Local, plus7Sql).getMaterializedRows(), plus7Sql);
+            assertThat(query(plus7Session, plus7Sql)).isFullyPushedDown();
+
+            String plus7FilterSql = "SELECT id FROM " + indexName + " WHERE date(ts AT TIME ZONE '+09:00') = DATE '2025-01-01'";
+            assertEqualsIgnoreOrder(computeActual(plus7Session, plus7FilterSql).getMaterializedRows(), computeActual(plus7Local, plus7FilterSql).getMaterializedRows(), plus7FilterSql);
+            assertThat(query(plus7Session, plus7FilterSql)).isFullyPushedDown();
+        }
+        finally {
+            deleteIndex(indexName);
+        }
     }
 
     @Test

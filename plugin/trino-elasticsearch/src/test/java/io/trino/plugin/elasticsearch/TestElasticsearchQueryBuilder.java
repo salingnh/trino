@@ -18,9 +18,15 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import io.airlift.json.JsonMapperProvider;
+import io.trino.plugin.elasticsearch.ElasticsearchTemporalBucket.CalendarUnit;
+import io.trino.plugin.elasticsearch.ElasticsearchTemporalBucket.Kind;
 import io.trino.plugin.elasticsearch.client.IndexMetadata;
+import io.trino.plugin.elasticsearch.decoders.BigintDecoder.Descriptor;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
+import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampDecoder;
 import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.predicate.Domain;
@@ -33,14 +39,19 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static io.airlift.slice.Slices.utf8Slice;
+import static io.trino.plugin.elasticsearch.ElasticsearchQueryBuilder.buildAggregationQuery;
 import static io.trino.plugin.elasticsearch.ElasticsearchQueryBuilder.buildSearchQuery;
 import static io.trino.plugin.elasticsearch.ElasticsearchRemotePredicateTranslator.withRemotePredicate;
 import static io.trino.plugin.elasticsearch.ElasticsearchTableHandle.Type.SCAN;
+import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
+import static io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
 import static io.trino.spi.type.VarcharType.VARCHAR;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -200,6 +211,89 @@ public class TestElasticsearchQueryBuilder
                         SCORE, Domain.onlyNull(DOUBLE)),
                 """
                 {"bool":{"filter":[{"term":{"age":10}}],"must_not":[{"exists":{"field":"score"}}]}}""");
+    }
+
+    @Test
+    public void testCompositeDateHistogramAndRuntimeFieldAggregation()
+            throws IOException
+    {
+        ElasticsearchTemporalBucket bucket = new ElasticsearchTemporalBucket(
+                "ts",
+                List.of("ts"),
+                Kind.DATE_TRUNC,
+                CalendarUnit.MONTH,
+                "Asia/Ho_Chi_Minh",
+                Optional.of("Asia/Ho_Chi_Minh"),
+                0L,
+                TIMESTAMP_TZ_MILLIS);
+        ElasticsearchColumnHandle bucketCol = new ElasticsearchColumnHandle(
+                List.of(bucket.syntheticName()),
+                TIMESTAMP_TZ_MILLIS,
+                new IndexMetadata.PrimitiveType("_temporal_bucket"),
+                new TemporalBucketDecoder.Descriptor(bucket, new TimestampDecoder.Descriptor("ts")),
+                false,
+                false,
+                false);
+        ElasticsearchTemporalBucket sundayBucket = new ElasticsearchTemporalBucket(
+                "ts",
+                List.of("ts"),
+                Kind.SUNDAY_WEEK,
+                CalendarUnit.WEEK,
+                "+07:00",
+                Optional.of("+07:00"),
+                0L,
+                TIMESTAMP_TZ_MILLIS);
+        ElasticsearchColumnHandle sundayCol = new ElasticsearchColumnHandle(
+                List.of(sundayBucket.syntheticName()),
+                TIMESTAMP_TZ_MILLIS,
+                new IndexMetadata.PrimitiveType("_temporal_bucket"),
+                new TemporalBucketDecoder.Descriptor(sundayBucket, new TimestampDecoder.Descriptor("ts")),
+                false,
+                false,
+                false);
+        ElasticsearchColumnHandle exprCol = new ElasticsearchColumnHandle(
+                List.of("__trino_expr_q"),
+                BIGINT,
+                new IndexMetadata.PrimitiveType("long"),
+                new ExpressionDecoder.Descriptor("__trino_expr_q", "long", "emit(1L);", Map.of(), new Descriptor("__trino_expr_q")),
+                false,
+                false,
+                false);
+
+        JsonNode body = buildAggregationQuery(
+                JSON_MAPPER.readTree("{\"match_all\":{}}"),
+                List.of(bucketCol, sundayCol, exprCol),
+                List.of(new ElasticsearchAggregate("agg_0", ElasticsearchAggregate.Function.COUNT_ALL, Optional.empty(), BIGINT)),
+                1000,
+                Optional.empty());
+        JsonNode sources = body.path("aggs").path("groups").path("composite").path("sources");
+        assertThat(sources).hasSize(3);
+        assertThat(sources.get(0).path("g0").path("date_histogram")).isEqualTo(JSON_MAPPER.readTree(
+                """
+                {"field":"ts","calendar_interval":"month","time_zone":"Asia/Ho_Chi_Minh","missing_bucket":true}"""));
+        assertThat(sources.get(1).path("g1").path("date_histogram")).isEqualTo(JSON_MAPPER.readTree(
+                """
+                {"field":"ts","calendar_interval":"week","time_zone":"+07:00","missing_bucket":true,"offset":"-1d"}"""));
+        assertThat(sources.get(2).path("g2").path("terms")).isEqualTo(JSON_MAPPER.readTree(
+                """
+                {"field":"__trino_expr_q","missing_bucket":true}"""));
+
+        ElasticsearchTableHandle table = new ElasticsearchTableHandle(
+                SCAN,
+                "default",
+                "events",
+                TupleDomain.all(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                Optional.empty(),
+                OptionalLong.empty(),
+                List.of(),
+                Set.of(exprCol),
+                Optional.of(new ElasticsearchAggregation(List.of(exprCol), List.of())));
+        JsonNode runtimeMappings = ElasticsearchQueryBuilder.runtimeMappings(table);
+        assertThat(runtimeMappings.has("__trino_expr_q")).isTrue();
+        assertThat(runtimeMappings.path("__trino_expr_q").path("type").asText()).isEqualTo("long");
     }
 
     private static void assertQueryBuilder(Map<ElasticsearchColumnHandle, Domain> domains, String expected)

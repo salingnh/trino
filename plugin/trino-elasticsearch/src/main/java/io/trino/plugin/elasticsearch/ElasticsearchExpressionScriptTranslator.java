@@ -29,6 +29,8 @@ import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.Decimals;
 import io.trino.spi.type.Int128;
+import io.trino.spi.type.TimeZoneKey;
+import io.trino.spi.type.TimeZoneNotSupportedException;
 import io.trino.spi.type.TimestampType;
 import io.trino.spi.type.Type;
 import io.trino.spi.type.VarcharType;
@@ -36,6 +38,8 @@ import io.trino.spi.type.VarcharType;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -90,10 +94,15 @@ final class ElasticsearchExpressionScriptTranslator
 
     static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(Call source, Lambda lambda, ElasticsearchColumnHandle column, ElasticsearchPredicateCompositionPolicy policy)
     {
+        return translate(source, lambda, column, policy, TimeZoneKey.UTC_KEY);
+    }
+
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translate(Call source, Lambda lambda, ElasticsearchColumnHandle column, ElasticsearchPredicateCompositionPolicy policy, TimeZoneKey sessionTimeZone)
+    {
         if (!(column.type() instanceof ArrayType array)) {
             return Optional.empty();
         }
-        return translate(source, lambda.getBody(), lambda.getArguments().getFirst(), column, array.getElementType(), policy, true);
+        return translate(source, lambda.getBody(), lambda.getArguments().getFirst(), column, array.getElementType(), policy, true, sessionTimeZone);
     }
 
     static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translateScalar(
@@ -102,33 +111,65 @@ final class ElasticsearchExpressionScriptTranslator
             ElasticsearchColumnHandle column,
             ElasticsearchPredicateCompositionPolicy policy)
     {
-        return translate(source, source, variable, column, column.type(), policy, false);
+        return translateScalar(source, variable, column, policy, TimeZoneKey.UTC_KEY);
     }
 
-    record Projection(String source, Map<String, ElasticsearchRemotePredicate.Value> parameters, String runtimeType, Type type)
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translateScalar(
+            ConnectorExpression source,
+            Variable variable,
+            ElasticsearchColumnHandle column,
+            ElasticsearchPredicateCompositionPolicy policy,
+            TimeZoneKey sessionTimeZone)
     {
+        return translate(source, source, variable, column, column.type(), policy, false, sessionTimeZone);
+    }
+
+    record Projection(String source, Map<String, ElasticsearchRemotePredicate.Value> parameters, String runtimeType, Type type, Optional<String> constantZone)
+    {
+        Projection(String source, Map<String, ElasticsearchRemotePredicate.Value> parameters, String runtimeType, Type type)
+        {
+            this(source, parameters, runtimeType, type, Optional.empty());
+        }
+
         Projection
         {
             parameters = Map.copyOf(parameters);
+            requireNonNull(constantZone, "constantZone is null");
         }
     }
 
     static Optional<Projection> translateProjection(ConnectorExpression expression, Map<Variable, ElasticsearchColumnHandle> columns, ElasticsearchPredicateCompositionPolicy policy)
     {
-        if (columns.isEmpty() || columns.entrySet().stream().anyMatch(entry -> !entry.getKey().getType().equals(entry.getValue().type()) || !entry.getValue().sourceValueSemanticsExact() || !eligible(entry.getValue().type(), entry.getValue()) || entry.getValue().type().equals(TIMESTAMP_MILLIS))) {
+        return translateProjection(expression, columns, policy, TimeZoneKey.UTC_KEY);
+    }
+
+    static Optional<Projection> translateProjection(
+            ConnectorExpression expression,
+            Map<Variable, ElasticsearchColumnHandle> columns,
+            ElasticsearchPredicateCompositionPolicy policy,
+            TimeZoneKey sessionTimeZone)
+    {
+        if (columns.isEmpty() || columns.entrySet().stream().anyMatch(entry -> !entry.getKey().getType().equals(entry.getValue().type()) || !entry.getValue().sourceValueSemanticsExact() || !eligible(entry.getValue().type(), entry.getValue()))) {
             return Optional.empty();
         }
         try {
             Map<Variable, String> bindings = new LinkedHashMap<>();
             columns.keySet().forEach(variable -> bindings.put(variable, "x" + bindings.size()));
-            Compiler compiler = new Compiler(bindings, policy);
+            Compiler compiler = new Compiler(bindings, policy, sessionTimeZone);
             Compiled value = compiler.compile(expression, 0);
             if (value.fallible()) {
                 return Optional.empty();
             }
             String runtimeType;
-            if (integral(value.type())) {
+            String emitExpression = "result";
+            Optional<String> constantZone = Optional.empty();
+            if (integral(value.type()) || value.type().equals(DATE) || value.type().equals(TIMESTAMP_MILLIS)) {
                 runtimeType = "long";
+            }
+            else if (value.type().equals(TIMESTAMP_TZ_MILLIS) && value.constantZone().isPresent()) {
+                runtimeType = "long";
+                emitExpression = "((List) result).get(0)";
+                constantZone = value.constantZone();
             }
             else if (value.type().equals(REAL) || value.type().equals(DOUBLE)) {
                 runtimeType = "double";
@@ -143,11 +184,11 @@ final class ElasticsearchExpressionScriptTranslator
                 return Optional.empty();
             }
             String binding = scalarBindings(compiler, columns);
-            String script = compiler.helpers() + scalarChecks(compiler, columns) + binding + "def result = " + value.code() + "; if (result != null) emit(result);";
+            String script = compiler.helpers() + scalarChecks(compiler, columns) + binding + "def result = " + value.code() + "; if (result != null) emit(" + emitExpression + ");";
             if (script.getBytes(UTF_8).length > MAX_SCRIPT_BYTES || script.getBytes(UTF_8).length + compiler.parameters.toString().getBytes(UTF_8).length > policy.maxQueryBytes() || compiler.parameters.size() > policy.maxTermsValues()) {
                 return Optional.empty();
             }
-            return Optional.of(new Projection(script, compiler.parameters, runtimeType, value.type()));
+            return Optional.of(new Projection(script, compiler.parameters, runtimeType, value.type(), constantZone));
         }
         catch (UnsupportedExpression _) {
             return Optional.empty();
@@ -159,15 +200,41 @@ final class ElasticsearchExpressionScriptTranslator
             Map<Variable, ElasticsearchColumnHandle> columns,
             ElasticsearchPredicateCompositionPolicy policy)
     {
+        return translateScalars(source, columns, policy, TimeZoneKey.UTC_KEY);
+    }
+
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translateScalars(
+            ConnectorExpression source,
+            Map<Variable, ElasticsearchColumnHandle> columns,
+            ElasticsearchPredicateCompositionPolicy policy,
+            TimeZoneKey sessionTimeZone)
+    {
+        return translateScalars(source, columns, policy, sessionTimeZone, false);
+    }
+
+    static Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> translateScalars(
+            ConnectorExpression source,
+            Map<Variable, ElasticsearchColumnHandle> columns,
+            ElasticsearchPredicateCompositionPolicy policy,
+            TimeZoneKey sessionTimeZone,
+            boolean splitNonFallibleBoolean)
+    {
         if (columns.isEmpty() || columns.entrySet().stream().anyMatch(entry -> !entry.getKey().getType().equals(entry.getValue().type()) || !entry.getValue().sourceValueSemanticsExact() || !eligible(entry.getValue().type(), entry.getValue()))) {
             return Optional.empty();
         }
         try {
             Map<Variable, String> bindings = new LinkedHashMap<>();
             columns.keySet().forEach(variable -> bindings.put(variable, "x" + bindings.size()));
-            Compiler compiler = new Compiler(bindings, policy);
+            Compiler compiler = new Compiler(bindings, policy, sessionTimeZone);
             Compiled body = compiler.compile(source, 0);
             if (!body.type().equals(BOOLEAN)) {
+                return Optional.empty();
+            }
+            if (splitNonFallibleBoolean
+                    && !body.fallible()
+                    && source instanceof Call call
+                    && call.getFunctionName().getCatalogSchema().isEmpty()
+                    && (call.getFunctionName().getName().equals("$and") || call.getFunctionName().getName().equals("$or"))) {
                 return Optional.empty();
             }
             String binding = scalarBindings(compiler, columns);
@@ -397,13 +464,14 @@ final class ElasticsearchExpressionScriptTranslator
             ElasticsearchColumnHandle column,
             Type type,
             ElasticsearchPredicateCompositionPolicy policy,
-            boolean array)
+            boolean array,
+            TimeZoneKey sessionTimeZone)
     {
         if (!column.sourceValueSemanticsExact() || !eligible(type, column)) {
             return Optional.empty();
         }
         try {
-            Compiler compiler = new Compiler(variable, policy);
+            Compiler compiler = new Compiler(new LinkedHashMap<>(Map.of(variable, "x")), policy, sessionTimeZone);
             Compiled body = compiler.compile(expression, 0);
             if (!body.type().equals(BOOLEAN) || (array && (!body.onNull().known() || Boolean.TRUE.equals(body.onNull().value())))) {
                 return Optional.empty();
@@ -490,7 +558,13 @@ final class ElasticsearchExpressionScriptTranslator
         }
     }
 
-    private record Compiled(String code, Type type, boolean dependent, boolean fallible, Known onNull) {}
+    private record Compiled(String code, Type type, boolean dependent, boolean fallible, Known onNull, Optional<String> constantZone)
+    {
+        Compiled(String code, Type type, boolean dependent, boolean fallible, Known onNull)
+        {
+            this(code, type, dependent, fallible, onNull, Optional.empty());
+        }
+    }
 
     private static final class UnsupportedExpression
             extends RuntimeException {}
@@ -499,6 +573,7 @@ final class ElasticsearchExpressionScriptTranslator
     {
         private final Map<Variable, String> bindings;
         private final ElasticsearchPredicateCompositionPolicy policy;
+        private final TimeZoneKey sessionTimeZone;
         private final Map<String, ElasticsearchRemotePredicate.Value> parameters = new LinkedHashMap<>();
         private int nodes;
         private int guardedOperations;
@@ -517,13 +592,20 @@ final class ElasticsearchExpressionScriptTranslator
         {
             this.bindings = new LinkedHashMap<>(Map.of(element, "x"));
             this.policy = policy;
+            this.sessionTimeZone = TimeZoneKey.UTC_KEY;
             this.sourceCaseEnabled = sourceCaseEnabled;
         }
 
         private Compiler(Map<Variable, String> bindings, ElasticsearchPredicateCompositionPolicy policy)
         {
+            this(bindings, policy, TimeZoneKey.UTC_KEY);
+        }
+
+        private Compiler(Map<Variable, String> bindings, ElasticsearchPredicateCompositionPolicy policy, TimeZoneKey sessionTimeZone)
+        {
             this.bindings = new LinkedHashMap<>(bindings);
             this.policy = policy;
+            this.sessionTimeZone = requireNonNull(sessionTimeZone, "sessionTimeZone is null");
             this.sourceCaseEnabled = false;
         }
 
@@ -846,6 +928,9 @@ final class ElasticsearchExpressionScriptTranslator
                         && divisor.onNull().value() instanceof Long number && number != 0 && (operator == 4 || number != -1)) {
                     canFail = false;
                 }
+                else if (kind == 0 && operator == 0 && isBoundedModuloDayOfWeekPlusOne(call)) {
+                    canFail = false;
+                }
                 return new Compiled(
                         "sqlArithmetic(" + codes(arguments) + ", " + kind + ", " + operator + ", " + limits(type) + ")",
                         type,
@@ -978,7 +1063,34 @@ final class ElasticsearchExpressionScriptTranslator
         {
             Type from = value.type();
             if (from.equals(target) || (from instanceof VarcharType source && target instanceof VarcharType result && (result.isUnbounded() || (!source.isUnbounded() && result.getBoundedLength() >= source.getBoundedLength())))) {
-                return new Compiled(value.code(), target, value.dependent(), value.fallible(), value.onNull());
+                return new Compiled(value.code(), target, value.dependent(), value.fallible(), value.onNull(), value.constantZone());
+            }
+            if (from.equals(TIMESTAMP_MILLIS) && target.equals(TIMESTAMP_TZ_MILLIS)) {
+                String sessionZone = sessionTimeZone.getId();
+                validateZone(sessionZone);
+                return new Compiled(
+                        "sqlToTimestampTz(" + value.code() + ", " + parameter(sessionZone) + ")",
+                        TIMESTAMP_TZ_MILLIS,
+                        value.dependent(),
+                        value.fallible(),
+                        strictNull(List.of(value)),
+                        Optional.of(sessionZone));
+            }
+            if (from.equals(TIMESTAMP_MILLIS) && target.equals(DATE)) {
+                return new Compiled(
+                        "sqlTimestampToDate(" + value.code() + ")",
+                        DATE,
+                        value.dependent(),
+                        value.fallible(),
+                        strictNull(List.of(value)));
+            }
+            if (from.equals(TIMESTAMP_TZ_MILLIS) && target.equals(DATE)) {
+                return new Compiled(
+                        "sqlTimestampTzToDate(" + value.code() + ")",
+                        DATE,
+                        value.dependent(),
+                        value.fallible(),
+                        strictNull(List.of(value)));
             }
             if (from instanceof VarcharType && target.equals(DATE)) {
                 families.add(ElasticsearchFunctionRegistry.Family.TEMPORAL_FORMAT);
@@ -1182,8 +1294,33 @@ final class ElasticsearchExpressionScriptTranslator
 
         private Compiled temporal(String name, List<Compiled> arguments, Type type, boolean dependent)
         {
-            guardedOperations++;
+            if (name.equals("at_timezone") && arguments.size() == 2 && arguments.getFirst().type().equals(TIMESTAMP_TZ_MILLIS) && arguments.get(1).type() instanceof VarcharType && type.equals(TIMESTAMP_TZ_MILLIS)) {
+                Compiled zoneArgument = arguments.get(1);
+                if (!zoneArgument.dependent() && zoneArgument.onNull().known()) {
+                    if (zoneArgument.onNull().value() == null) {
+                        return new Compiled("null", TIMESTAMP_TZ_MILLIS, dependent, arguments.getFirst().fallible(), Known.of(null));
+                    }
+                    if (!(zoneArgument.onNull().value() instanceof String zone)) {
+                        throw new UnsupportedExpression();
+                    }
+                    validateZone(zone);
+                    return new Compiled(
+                            "sqlAtTimeZone(" + arguments.getFirst().code() + ", " + zoneArgument.code() + ")",
+                            TIMESTAMP_TZ_MILLIS,
+                            dependent,
+                            arguments.getFirst().fallible(),
+                            strictNull(arguments),
+                            Optional.of(zone));
+                }
+                guardedOperations++;
+                return new Compiled("sqlAtTimeZone(" + codes(arguments) + ")", TIMESTAMP_TZ_MILLIS, dependent, true, strictNull(arguments));
+            }
+            if (name.equals("date") && arguments.size() == 1 && type.equals(DATE)
+                    && (arguments.getFirst().type().equals(TIMESTAMP_MILLIS) || arguments.getFirst().type().equals(TIMESTAMP_TZ_MILLIS))) {
+                return cast(arguments.getFirst(), DATE, false);
+            }
             if (name.equals("parse_datetime")) {
+                guardedOperations++;
                 families.add(ElasticsearchFunctionRegistry.Family.TEMPORAL_FORMAT);
                 if (arguments.size() != 2 || !(arguments.getFirst().type() instanceof VarcharType) || !type.equals(TIMESTAMP_TZ_MILLIS) || arguments.get(1).dependent() || !"yyyy-MM-dd HH:mm:ss Z".equals(arguments.get(1).onNull().value())) {
                     throw new UnsupportedExpression();
@@ -1191,6 +1328,7 @@ final class ElasticsearchExpressionScriptTranslator
                 return new Compiled("sqlZonedParse(" + arguments.getFirst().code() + ")", type, dependent, true, strictNull(arguments));
             }
             if (List.of("date_parse", "date_format", "format_datetime").contains(name)) {
+                guardedOperations++;
                 families.add(ElasticsearchFunctionRegistry.Family.TEMPORAL_FORMAT);
                 if (arguments.size() != 2 || !(arguments.get(1).type() instanceof VarcharType) || arguments.get(1).dependent() || !(arguments.get(1).onNull().value() instanceof String format)) {
                     throw new UnsupportedExpression();
@@ -1235,11 +1373,19 @@ final class ElasticsearchExpressionScriptTranslator
             if (name.equals("doy")) {
                 operation = 7;
             }
+            if (name.equals("quarter")) {
+                operation = 10;
+            }
+            if (name.equals("week") || name.equals("week_of_year")) {
+                operation = 11;
+            }
             int unit = 0;
             Compiled value;
             Compiled amount = constant(new Constant(0L, BIGINT));
+            boolean fallible = false;
             if (operation >= 0 && arguments.size() == 1) {
                 value = arguments.getFirst();
+                fallible = value.fallible();
             }
             else if ((name.equals("date_trunc") && arguments.size() == 2) || (name.equals("date_add") && arguments.size() == 3)) {
                 if (!arguments.getFirst().onNull().known() || arguments.getFirst().dependent() || !(arguments.getFirst().onNull().value() instanceof String text)) {
@@ -1256,9 +1402,21 @@ final class ElasticsearchExpressionScriptTranslator
                     if (!integral(amount.type())) {
                         throw new UnsupportedExpression();
                     }
+                    boolean safeSmallConstant = !amount.dependent()
+                            && amount.onNull().known()
+                            && amount.onNull().value() instanceof Number number
+                            && Math.abs(number.longValue()) <= 366;
+                    fallible = value.fallible() || amount.fallible() || !safeSmallConstant;
+                    if (!safeSmallConstant) {
+                        guardedOperations++;
+                    }
+                }
+                else {
+                    fallible = value.fallible();
                 }
             }
             else if (name.equals("date_diff") && arguments.size() == 3 && arguments.get(1).type().equals(TIMESTAMP_MILLIS) && arguments.get(2).type().equals(TIMESTAMP_MILLIS)) {
+                guardedOperations++;
                 if (!arguments.getFirst().onNull().known() || arguments.getFirst().dependent() || !(arguments.getFirst().onNull().value() instanceof String text)) {
                     throw new UnsupportedExpression();
                 }
@@ -1272,11 +1430,74 @@ final class ElasticsearchExpressionScriptTranslator
             else {
                 throw new UnsupportedExpression();
             }
-            if (!value.type().equals(TIMESTAMP_MILLIS)) {
+            int inputKind;
+            if (value.type().equals(TIMESTAMP_MILLIS)) {
+                inputKind = 0;
+            }
+            else if (value.type().equals(TIMESTAMP_TZ_MILLIS)) {
+                inputKind = 1;
+            }
+            else if (value.type().equals(DATE)) {
+                inputKind = 2;
+                if (operation >= 3 && operation <= 5) {
+                    throw new UnsupportedExpression();
+                }
+                if ((operation == 8 || operation == 9) && unit < 4) {
+                    throw new UnsupportedExpression();
+                }
+            }
+            else {
                 throw new UnsupportedExpression();
             }
+            Optional<String> constantZone = (inputKind == 1 && (operation == 8 || operation == 9)) ? value.constantZone() : Optional.empty();
             Known onNull = strictNull(List.of(value, amount));
-            return new Compiled("sqlTemporal(" + value.code() + ", " + amount.code() + ", " + operation + ", " + unit + ")", type, dependent, true, onNull);
+            if (inputKind == 0) {
+                return new Compiled("sqlTemporal(" + value.code() + ", " + amount.code() + ", " + operation + ", " + unit + ")", type, dependent, fallible, onNull, constantZone);
+            }
+            return new Compiled("sqlTemporal(" + value.code() + ", " + amount.code() + ", " + operation + ", " + unit + ", " + inputKind + ")", type, dependent, fallible, onNull, constantZone);
+        }
+
+        private static boolean isBoundedModuloDayOfWeekPlusOne(Call call)
+        {
+            List<ConnectorExpression> args = call.getArguments();
+            if (args.size() != 2) {
+                return false;
+            }
+            for (int i = 0; i < 2; i++) {
+                if (args.get(i) instanceof Constant one
+                        && integral(one.getType())
+                        && one.getValue() instanceof Number oneValue
+                        && oneValue.longValue() == 1L
+                        && args.get(1 - i) instanceof Call modCall
+                        && modCall.getFunctionName().getCatalogSchema().isEmpty()
+                        && (modCall.getFunctionName().getName().equals("$modulo") || modCall.getFunctionName().getName().equals("mod"))
+                        && modCall.getArguments().size() == 2
+                        && modCall.getArguments().get(1) instanceof Constant seven
+                        && integral(seven.getType())
+                        && seven.getValue() instanceof Number sevenValue
+                        && sevenValue.longValue() == 7L
+                        && modCall.getArguments().get(0) instanceof Call dowCall
+                        && dowCall.getFunctionName().getCatalogSchema().isEmpty()
+                        && (dowCall.getFunctionName().getName().equals("day_of_week") || dowCall.getFunctionName().getName().equals("dow"))
+                        && dowCall.getArguments().size() == 1) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void validateZone(String zone)
+        {
+            if (zone == null || zone.isEmpty()) {
+                throw new UnsupportedExpression();
+            }
+            try {
+                TimeZoneKey.getTimeZoneKey(zone);
+                ZoneId.of(zone);
+            }
+            catch (TimeZoneNotSupportedException | DateTimeException e) {
+                throw new UnsupportedExpression();
+            }
         }
     }
 

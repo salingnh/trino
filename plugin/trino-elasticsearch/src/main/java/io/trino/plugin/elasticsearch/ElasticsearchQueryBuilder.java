@@ -19,6 +19,8 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import io.airlift.slice.Slice;
+import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.Range;
@@ -70,7 +72,20 @@ public final class ElasticsearchQueryBuilder
 
     public static ObjectNode runtimeMappings(ElasticsearchTableHandle table)
     {
-        return ElasticsearchRemotePredicateQueryBuilder.runtimeMappings(table.remotePredicate());
+        ObjectNode mappings = ElasticsearchRemotePredicateQueryBuilder.runtimeMappings(table.remotePredicate());
+        table.aggregation().ifPresent(aggregation -> {
+            for (ElasticsearchColumnHandle column : aggregation.groupingColumns()) {
+                if (column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor expression) {
+                    mappings.set(
+                            expression.name(),
+                            ElasticsearchRemotePredicateQueryBuilder.runtimeField(
+                                    expression.runtimeType(),
+                                    expression.source(),
+                                    expression.parameters()));
+                }
+            }
+        });
+        return mappings;
     }
 
     public static JsonNode buildSearchQuery(ElasticsearchTableHandle table)
@@ -215,10 +230,29 @@ public final class ElasticsearchQueryBuilder
         // Grouped aggregation: a composite aggregation paginates deterministically over the grouping keys
         ArrayNode sources = JSON.arrayNode();
         for (int i = 0; i < groupingColumns.size(); i++) {
-            // missing_bucket:true keeps documents whose grouping field is null/missing, so the SQL NULL group is not dropped
-            ObjectNode termsSource = JSON.objectNode().put("field", groupingColumns.get(i).predicateName()).put("missing_bucket", true);
-            ObjectNode terms = JSON.objectNode().set("terms", termsSource);
-            sources.add(JSON.objectNode().set("g" + i, terms));
+            ElasticsearchColumnHandle column = groupingColumns.get(i);
+            ObjectNode source;
+            if (column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc) {
+                ElasticsearchTemporalBucket bucket = bucketDesc.bucket();
+                // missing_bucket:true keeps documents whose grouping field is null/missing, so the SQL NULL group is not dropped
+                ObjectNode histogram = JSON.objectNode()
+                        .put("field", bucket.field())
+                        .put("calendar_interval", bucket.unit().calendarInterval())
+                        .put("time_zone", bucket.histogramTimeZone())
+                        .put("missing_bucket", true);
+                bucket.offset().ifPresent(offset -> histogram.put("offset", offset));
+                source = JSON.objectNode().set("date_histogram", histogram);
+            }
+            else if (column.decoderDescriptor() instanceof ExpressionDecoder.Descriptor expression) {
+                ObjectNode termsSource = JSON.objectNode().put("field", expression.name()).put("missing_bucket", true);
+                source = JSON.objectNode().set("terms", termsSource);
+            }
+            else {
+                // missing_bucket:true keeps documents whose grouping field is null/missing, so the SQL NULL group is not dropped
+                ObjectNode termsSource = JSON.objectNode().put("field", column.predicateName()).put("missing_bucket", true);
+                source = JSON.objectNode().set("terms", termsSource);
+            }
+            sources.add(JSON.objectNode().set("g" + i, source));
         }
         ObjectNode composite = JSON.objectNode();
         composite.put("size", compositeSize);

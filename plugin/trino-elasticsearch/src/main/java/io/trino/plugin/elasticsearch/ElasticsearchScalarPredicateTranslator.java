@@ -71,13 +71,9 @@ final class ElasticsearchScalarPredicateTranslator
                 }
                 columns.put(variable, column);
             }
-            var translated = ElasticsearchExpressionScriptTranslator.translateScalars(source, columns, policy);
-            if (source instanceof Call call && (call.getFunctionName().equals(AND_FUNCTION_NAME) || call.getFunctionName().equals(OR_FUNCTION_NAME))
-                    && translated.flatMap(ElasticsearchPredicateTranslation::enforcement).filter(EXACT::equals).isPresent()) {
-                // Independent non-throwing branches can retain their native index queries through the composer.
-                return Optional.empty();
-            }
-            return translated;
+            boolean booleanCombination = source instanceof Call call
+                    && (call.getFunctionName().equals(AND_FUNCTION_NAME) || call.getFunctionName().equals(OR_FUNCTION_NAME));
+            return ElasticsearchExpressionScriptTranslator.translateScalars(source, columns, policy, session.getTimeZoneKey(), booleanCombination);
         }
         Variable variable = variables.getFirst();
         if (!(assignments.get(variable.getName()) instanceof ElasticsearchColumnHandle column)
@@ -91,7 +87,7 @@ final class ElasticsearchScalarPredicateTranslator
         if (!scriptEnabled) {
             return Optional.empty();
         }
-        Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy)
+        Optional<ElasticsearchPredicateTranslation<ConnectorExpression>> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy, session.getTimeZoneKey())
                 .or(() -> ElasticsearchExpressionScriptTranslator.translateBinarySource(source, variable, column, policy));
         // Keep a fallible expression whole. An independent native condition must not hide an error.
         if (script.flatMap(ElasticsearchPredicateTranslation::enforcement).filter(PREFILTER::equals).isPresent()) {
@@ -165,6 +161,10 @@ final class ElasticsearchScalarPredicateTranslator
             ElasticsearchColumnHandle column,
             ElasticsearchPredicateCompositionPolicy policy)
     {
+        Optional<ElasticsearchRemotePredicate> temporal = ElasticsearchTemporalPredicateTranslator.translate(session, source, variable, column, policy);
+        if (temporal.isPresent()) {
+            return temporal;
+        }
         if (!column.supportsPredicates()
                 || ElasticsearchMappedScalarPredicates.handles(column)
                 || (column.elasticsearchType() instanceof PrimitiveType mapping && !mapping.indexed() && !mapping.aggregatable())) {
@@ -227,7 +227,7 @@ final class ElasticsearchScalarPredicateTranslator
                     continue;
                 }
                 Optional<ElasticsearchRemotePredicate> nested = hybrid(session, child, variable, column, policy, depth + 1);
-                Optional<ElasticsearchRemotePredicate> script = ElasticsearchExpressionScriptTranslator.translateScalar(child, variable, column, policy)
+                Optional<ElasticsearchRemotePredicate> script = ElasticsearchExpressionScriptTranslator.translateScalar(child, variable, column, policy, session.getTimeZoneKey())
                         .filter(value -> value.enforcement().filter(EXACT::equals).isPresent())
                         .flatMap(ElasticsearchPredicateTranslation::remotePredicate);
                 Optional<ElasticsearchRemotePredicate> translated = nested.or(() -> script);
@@ -241,7 +241,7 @@ final class ElasticsearchScalarPredicateTranslator
             return hasNative && hasScript ? ElasticsearchRemotePredicateNormalizer.or(children) : Optional.empty();
         }
         if (AND_FUNCTION_NAME.equals(call.getFunctionName())) {
-            Optional<ElasticsearchRemotePredicate> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy)
+            Optional<ElasticsearchRemotePredicate> script = ElasticsearchExpressionScriptTranslator.translateScalar(source, variable, column, policy, session.getTimeZoneKey())
                     .filter(value -> value.enforcement().filter(EXACT::equals).isPresent())
                     .flatMap(ElasticsearchPredicateTranslation::remotePredicate);
             if (script.isEmpty()) {

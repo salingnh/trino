@@ -18,12 +18,16 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import io.trino.plugin.elasticsearch.client.ElasticsearchClient;
+import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampWithTimeZoneDecoder;
 import io.trino.spi.Page;
 import io.trino.spi.TrinoException;
 import io.trino.spi.block.Block;
 import io.trino.spi.block.BlockBuilder;
 import io.trino.spi.connector.ConnectorPageSource;
 import io.trino.spi.connector.SourcePage;
+import io.trino.spi.type.TimeZoneKey;
 import io.trino.spi.type.Type;
 import io.trino.spi.type.VarcharType;
 
@@ -41,11 +45,14 @@ import static io.trino.plugin.elasticsearch.ElasticsearchQueryBuilder.buildSearc
 import static io.trino.spi.StandardErrorCode.TYPE_MISMATCH;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.BooleanType.BOOLEAN;
+import static io.trino.spi.type.DateTimeEncoding.packDateTimeWithZone;
+import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
 import static io.trino.spi.type.RealType.REAL;
 import static io.trino.spi.type.SmallintType.SMALLINT;
 import static io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS;
+import static io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
 import static io.trino.spi.type.TinyintType.TINYINT;
 import static java.lang.Float.floatToRawIntBits;
 import static java.lang.Math.multiplyExact;
@@ -109,13 +116,22 @@ class AggregationQueryPageSource
     private Output resolveOutput(ElasticsearchColumnHandle column)
     {
         for (int i = 0; i < groupingColumns.size(); i++) {
-            if (groupingColumns.get(i).name().equals(column.name())) {
-                return new Output(column.type(), "g" + i, Optional.empty());
+            ElasticsearchColumnHandle grouping = groupingColumns.get(i);
+            if (grouping.name().equals(column.name())) {
+                Optional<ElasticsearchTemporalBucket> temporalBucket = grouping.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc
+                        ? Optional.of(bucketDesc.bucket())
+                        : Optional.empty();
+                Optional<String> constantTimeZone = Optional.empty();
+                if (grouping.decoderDescriptor() instanceof ExpressionDecoder.Descriptor expression
+                        && expression.output() instanceof TimestampWithTimeZoneDecoder.Descriptor tzDesc) {
+                    constantTimeZone = Optional.of(tzDesc.getTimeZone());
+                }
+                return new Output(column.type(), "g" + i, Optional.empty(), temporalBucket, constantTimeZone);
             }
         }
         for (ElasticsearchAggregate aggregate : aggregates) {
             if (aggregate.outputName().equals(column.name())) {
-                return new Output(column.type(), aggregate.outputName(), Optional.of(aggregate.function()));
+                return new Output(column.type(), aggregate.outputName(), Optional.of(aggregate.function()), Optional.empty(), Optional.empty());
             }
         }
         throw new IllegalArgumentException("Column is neither a grouping key nor an aggregate: " + column.name());
@@ -195,7 +211,7 @@ class AggregationQueryPageSource
             for (int i = 0; i < outputs.size(); i++) {
                 Output output = outputs.get(i);
                 if (output.function().isEmpty()) {
-                    appendValue(builders[i], output.type(), key.path(output.key()));
+                    appendGroupingValue(builders[i], output, key.path(output.key()));
                 }
                 else {
                     appendMetric(builders[i], output, bucket, docCount);
@@ -245,6 +261,43 @@ class AggregationQueryPageSource
             }
         }
         appendValue(builder, output.type(), metrics.path(output.key()).path("value"));
+    }
+
+    private static void appendGroupingValue(BlockBuilder builder, Output output, JsonNode value)
+    {
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            builder.appendNull();
+            return;
+        }
+        if (output.temporalBucket().isPresent()) {
+            if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+                throw new TrinoException(ELASTICSEARCH_INVALID_RESPONSE, "Invalid temporal bucket aggregation key: " + value);
+            }
+            output.temporalBucket().orElseThrow().writeBucketValue(builder, value.longValue());
+            return;
+        }
+        Type type = output.type();
+        if (type.equals(DATE)) {
+            if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+                throw new TrinoException(ELASTICSEARCH_INVALID_RESPONSE, "Invalid date aggregation key: " + value);
+            }
+            DATE.writeLong(builder, value.longValue());
+            return;
+        }
+        if (type.equals(TIMESTAMP_TZ_MILLIS)) {
+            if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+                throw new TrinoException(ELASTICSEARCH_INVALID_RESPONSE, "Invalid timestamp with time zone aggregation key: " + value);
+            }
+            String zone = output.constantTimeZone().orElseThrow(() -> new TrinoException(ELASTICSEARCH_INVALID_RESPONSE, "Missing time zone for timestamp with time zone aggregation key"));
+            try {
+                type.writeLong(builder, packDateTimeWithZone(value.longValue(), TimeZoneKey.getTimeZoneKey(zone)));
+            }
+            catch (IllegalArgumentException e) {
+                throw new TrinoException(TYPE_MISMATCH, "Timestamp with time zone aggregation key is outside Trino's supported range: " + value, e);
+            }
+            return;
+        }
+        appendValue(builder, type, value);
     }
 
     @VisibleForTesting
@@ -348,5 +401,10 @@ class AggregationQueryPageSource
         }
     }
 
-    private record Output(Type type, String key, Optional<ElasticsearchAggregate.Function> function) {}
+    private record Output(
+            Type type,
+            String key,
+            Optional<ElasticsearchAggregate.Function> function,
+            Optional<ElasticsearchTemporalBucket> temporalBucket,
+            Optional<String> constantTimeZone) {}
 }

@@ -700,9 +700,53 @@ final class ElasticsearchScriptFunctions
                 if (value < Long.MIN_VALUE / 1000 || value > Long.MAX_VALUE / 1000) throw new ArithmeticException('SQL timestamp overflow');
                 return value;
             }
+            def sqlToTimestampTz(def value, String zone) {
+                if (value == null) return null;
+                long millis = (long) value;
+                if (zone.equals('UTC') || zone.equals('Z')) return [millis, zone];
+                ZonedDateTime local = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneOffset.UTC).atZone(ZoneId.of(zone));
+                return [local.toInstant().toEpochMilli(), zone];
+            }
+            def sqlAtTimeZone(def value, def zone) {
+                if (value == null || zone == null) return null;
+                List time = (List) value;
+                String z = (String) zone;
+                ZoneId.of(z);
+                return [time.get(0), z];
+            }
+            long sqlFloorDiv(long a, long b) {
+                long q = a / b;
+                long r = a % b;
+                if (r != 0 && (a ^ b) < 0) q--;
+                return q;
+            }
+            def sqlTimestampToDate(def value) {
+                if (value == null) return null;
+                return sqlFloorDiv((long) value, 86400000L);
+            }
+            def sqlTimestampTzToDate(def value) {
+                if (value == null) return null;
+                List time = (List) value;
+                return Instant.ofEpochMilli((long) time.get(0)).atZone(ZoneId.of((String) time.get(1))).toLocalDate().toEpochDay();
+            }
             def sqlTemporal(def value, def amount, int operation, int unit) {
+                return sqlTemporal(value, amount, operation, unit, 0);
+            }
+            def sqlTemporal(def value, def amount, int operation, int unit, int inputKind) {
                 if (value == null || amount == null) return null;
-                ZonedDateTime date = Instant.ofEpochMilli((long) value).atZone(ZoneOffset.UTC);
+                ZoneId zone = ZoneOffset.UTC;
+                ZonedDateTime date;
+                if (inputKind == 1) {
+                    List time = (List) value;
+                    zone = ZoneId.of((String) time.get(1));
+                    date = Instant.ofEpochMilli((long) time.get(0)).atZone(zone);
+                }
+                else if (inputKind == 2) {
+                    date = LocalDate.ofEpochDay((long) value).atStartOfDay(zone);
+                }
+                else {
+                    date = Instant.ofEpochMilli((long) value).atZone(zone);
+                }
                 if (operation == 0) return (long) date.getYear();
                 if (operation == 1) return (long) date.getMonthValue();
                 if (operation == 2) return (long) date.getDayOfMonth();
@@ -711,18 +755,29 @@ final class ElasticsearchScriptFunctions
                 if (operation == 5) return (long) date.getSecond();
                 if (operation == 6) return (long) date.getDayOfWeek().getValue();
                 if (operation == 7) return (long) date.getDayOfYear();
+                if (operation == 10) return (long) (((date.getMonthValue() - 1) / 3) + 1);
+                if (operation == 11) {
+                    long epochDay = date.toLocalDate().toEpochDay();
+                    long thursday = sqlFloorDiv(epochDay + 3L, 7L) * 7L;
+                    return (long) ((LocalDate.ofEpochDay(thursday).getDayOfYear() + 6) / 7);
+                }
                 if (operation == 8) {
-                    if (unit == 0) return (long) value;
+                    if (unit == 0) {
+                        if (inputKind == 1) return value;
+                        return (long) value;
+                    }
                     if (unit == 1) date = date.withNano(0);
                     else if (unit == 2) date = date.withSecond(0).withNano(0);
                     else if (unit == 3) date = date.withMinute(0).withSecond(0).withNano(0);
                     else {
-                        date = date.toLocalDate().atStartOfDay(ZoneOffset.UTC);
+                        date = date.toLocalDate().atStartOfDay(zone);
                         if (unit == 5) date = date.minusDays(date.getDayOfWeek().getValue() - 1);
                         if (unit == 6) date = date.withDayOfMonth(1);
                         if (unit == 7) date = date.withDayOfMonth(1).withMonth(((date.getMonthValue() - 1) / 3) * 3 + 1);
                         if (unit == 8) date = date.withDayOfYear(1);
                     }
+                    if (inputKind == 1) return [date.toInstant().toEpochMilli(), ((List) value).get(1)];
+                    if (inputKind == 2) return date.toLocalDate().toEpochDay();
                     return sqlTimestampCheck(date.toInstant().toEpochMilli());
                 }
                 long number = (long) amount;
@@ -737,6 +792,8 @@ final class ElasticsearchScriptFunctions
                 else if (unit == 6) date = date.plusMonths(number);
                 else if (unit == 7) date = date.plusMonths(number * 3);
                 else date = date.plusYears(number);
+                if (inputKind == 1) return [date.toInstant().toEpochMilli(), ((List) value).get(1)];
+                if (inputKind == 2) return date.toLocalDate().toEpochDay();
                 return sqlTimestampCheck(date.toInstant().toEpochMilli());
             }
             def sqlDateDiff(def left, def right, long factor) {

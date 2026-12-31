@@ -30,6 +30,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAccessor;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.function.Supplier;
 
 import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
@@ -64,6 +65,22 @@ public class TimestampDecoder
     @Override
     public void decode(SearchDocument document, Supplier<Object> getter, BlockBuilder output)
     {
+        OptionalLong epochMillis = decodeEpochMillis(document, getter, path);
+        if (epochMillis.isEmpty()) {
+            output.appendNull();
+            return;
+        }
+        try {
+            long epochMicros = multiplyExact(epochMillis.orElseThrow(), MICROSECONDS_PER_MILLISECOND);
+            TIMESTAMP_MILLIS.writeLong(output, epochMicros);
+        }
+        catch (ArithmeticException e) {
+            throw new TrinoException(TYPE_MISMATCH, format("Timestamp for field '%s' is outside Trino's supported range", path), e);
+        }
+    }
+
+    static OptionalLong decodeEpochMillis(SearchDocument document, Supplier<Object> getter, String path)
+    {
         List<Object> documentField = document.fields().get(path);
         Object value;
 
@@ -78,38 +95,30 @@ public class TimestampDecoder
         }
 
         if (value == null) {
-            output.appendNull();
+            return OptionalLong.empty();
         }
-        else {
-            LocalDateTime timestamp;
-            if (value instanceof String valueString) {
-                Long epochMillis = Longs.tryParse(valueString);
-                if (epochMillis != null) {
-                    timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), UTC);
-                }
-                else {
-                    timestamp = parseSourceTimestamp(valueString);
-                }
-            }
-            else if (value instanceof Number number) {
-                timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(number.longValue()), UTC);
+        LocalDateTime timestamp;
+        if (value instanceof String valueString) {
+            Long epochMillis = Longs.tryParse(valueString);
+            if (epochMillis != null) {
+                timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), UTC);
             }
             else {
-                throw new TrinoException(NOT_SUPPORTED, format(
-                        "Unsupported representation for field '%s' of type TIMESTAMP: %s [%s]",
-                        path,
-                        value,
-                        value.getClass().getSimpleName()));
-            }
-
-            try {
-                long epochMicros = multiplyExact(timestamp.atOffset(UTC).toInstant().toEpochMilli(), MICROSECONDS_PER_MILLISECOND);
-                TIMESTAMP_MILLIS.writeLong(output, epochMicros);
-            }
-            catch (ArithmeticException e) {
-                throw new TrinoException(TYPE_MISMATCH, format("Timestamp for field '%s' is outside Trino's supported range", path), e);
+                timestamp = parseSourceTimestamp(valueString);
             }
         }
+        else if (value instanceof Number number) {
+            timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(number.longValue()), UTC);
+        }
+        else {
+            throw new TrinoException(NOT_SUPPORTED, format(
+                    "Unsupported representation for field '%s' of type TIMESTAMP: %s [%s]",
+                    path,
+                    value,
+                    value.getClass().getSimpleName()));
+        }
+
+        return OptionalLong.of(timestamp.atOffset(UTC).toInstant().toEpochMilli());
     }
 
     private static LocalDateTime parseSourceTimestamp(String value)

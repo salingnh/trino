@@ -18,6 +18,7 @@ import io.airlift.slice.Slices;
 import io.trino.plugin.base.expression.ConnectorExpressions;
 import io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Decision;
 import io.trino.plugin.elasticsearch.ElasticsearchPredicateTranslation.Reason;
+import io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ConnectorSession;
@@ -177,6 +178,16 @@ final class ElasticsearchPredicatePushdownPlanner
             FullTextPushdownMode fullTextMode,
             ElasticsearchPredicateCompositionPolicy policy)
     {
+        if (column.decoderDescriptor() instanceof TemporalBucketDecoder.Descriptor bucketDesc) {
+            Optional<ElasticsearchRemotePredicate> translated = ElasticsearchTemporalPredicateTranslator.translateBucketDomain(bucketDesc.bucket(), domain, policy);
+            if (translated.isEmpty()) {
+                return ElasticsearchPredicateTranslation.unsupported(domain, Reason.UNSUPPORTED_DOMAIN);
+            }
+            if (!ElasticsearchPredicateComposer.isWithinRequestBudget(translated.orElseThrow(), policy)) {
+                return ElasticsearchPredicateTranslation.residual(domain, Reason.UNSUPPORTED_DOMAIN);
+            }
+            return ElasticsearchPredicateTranslation.exact(translated.orElseThrow(), Reason.EXACT_DOMAIN);
+        }
         if (column.supportsPredicates()) {
             Optional<ElasticsearchRemotePredicate> translated = translateDomain(column, domain);
             if (translated.isEmpty()) {
