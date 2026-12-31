@@ -33,6 +33,7 @@ import io.trino.spi.expression.FunctionName;
 import io.trino.spi.expression.Variable;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.TimeZoneKey;
 import io.trino.spi.type.Type;
 import io.trino.testing.TestingConnectorSession;
@@ -165,7 +166,7 @@ class TestElasticsearchTemporalPredicateTranslator
                 List.of(
                         call(DATE, "date", TS),
                         new Call(
-                                new io.trino.spi.type.ArrayType(DATE),
+                                new ArrayType(DATE),
                                 ARRAY_CONSTRUCTOR_FUNCTION_NAME,
                                 List.of(
                                         new Constant(LocalDate.of(2024, 1, 1).toEpochDay(), DATE),

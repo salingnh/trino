@@ -21,6 +21,7 @@ import io.airlift.json.JsonMapperProvider;
 import io.trino.plugin.elasticsearch.ElasticsearchTemporalBucket.CalendarUnit;
 import io.trino.plugin.elasticsearch.ElasticsearchTemporalBucket.Kind;
 import io.trino.plugin.elasticsearch.client.IndexMetadata;
+import io.trino.plugin.elasticsearch.decoders.BigintDecoder.Descriptor;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.ExpressionDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
@@ -38,6 +39,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static io.airlift.slice.Slices.utf8Slice;
@@ -252,7 +255,7 @@ public class TestElasticsearchQueryBuilder
                 List.of("__trino_expr_q"),
                 BIGINT,
                 new IndexMetadata.PrimitiveType("long"),
-                new ExpressionDecoder.Descriptor("__trino_expr_q", "long", "emit(1L);", Map.of(), new io.trino.plugin.elasticsearch.decoders.BigintDecoder.Descriptor("__trino_expr_q")),
+                new ExpressionDecoder.Descriptor("__trino_expr_q", "long", "emit(1L);", Map.of(), new Descriptor("__trino_expr_q")),
                 false,
                 false,
                 false);
@@ -284,9 +287,9 @@ public class TestElasticsearchQueryBuilder
                 Map.of(),
                 Map.of(),
                 Optional.empty(),
-                java.util.OptionalLong.empty(),
+                OptionalLong.empty(),
                 List.of(),
-                java.util.Set.of(exprCol),
+                Set.of(exprCol),
                 Optional.of(new ElasticsearchAggregation(List.of(exprCol), List.of())));
         JsonNode runtimeMappings = ElasticsearchQueryBuilder.runtimeMappings(table);
         assertThat(runtimeMappings.has("__trino_expr_q")).isTrue();

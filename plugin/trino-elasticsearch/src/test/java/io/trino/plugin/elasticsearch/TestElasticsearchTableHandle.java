@@ -14,6 +14,7 @@
 package io.trino.plugin.elasticsearch;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -27,6 +28,9 @@ import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.type.TimestampWithTimeZoneType;
+import io.trino.type.InternalTypeManager;
+import io.trino.type.TypeDeserializer;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -171,8 +175,8 @@ public class TestElasticsearchTableHandle
     public void testTemporalDecoderDescriptorsJsonRoundTrip()
     {
         JsonMapper mapper = new JsonMapperProvider().get();
-        mapper.registerModule(new com.fasterxml.jackson.databind.module.SimpleModule()
-                .addDeserializer(io.trino.spi.type.Type.class, new io.trino.type.TypeDeserializer(io.trino.type.InternalTypeManager.TESTING_TYPE_MANAGER)));
+        mapper.registerModule(new SimpleModule()
+                .addDeserializer(io.trino.spi.type.Type.class, new TypeDeserializer(InternalTypeManager.TESTING_TYPE_MANAGER)));
         JsonCodec<DecoderDescriptor> codec = new JsonCodecFactory(mapper).jsonCodec(DecoderDescriptor.class);
 
         DecoderDescriptor dateDesc = new io.trino.plugin.elasticsearch.decoders.DateDecoder.Descriptor("d");
@@ -189,7 +193,7 @@ public class TestElasticsearchTableHandle
                 "Asia/Ho_Chi_Minh",
                 Optional.of("Asia/Ho_Chi_Minh"),
                 0L,
-                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
         DecoderDescriptor bucketDesc = new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(
                 bucket,
                 new io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor("ts"));

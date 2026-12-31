@@ -17,6 +17,7 @@ import io.trino.plugin.elasticsearch.client.ElasticsearchClient;
 import io.trino.plugin.elasticsearch.client.IndexMetadata;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor;
 import io.trino.plugin.elasticsearch.decoders.VarcharDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.connector.AggregateFunction;
@@ -38,6 +39,8 @@ import io.trino.spi.predicate.TupleDomain;
 import io.trino.spi.predicate.ValueSet;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.FunctionType;
+import io.trino.spi.type.TimestampType;
+import io.trino.spi.type.TimestampWithTimeZoneType;
 import io.trino.testing.TestingConnectorSession;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -334,21 +337,21 @@ public class TestRuleBasedElasticsearchMetadata
     {
         ElasticsearchColumnHandle ts = new ElasticsearchColumnHandle(
                 List.of("ts"),
-                io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS,
+                TimestampType.TIMESTAMP_MILLIS,
                 new IndexMetadata.DateTimeType(List.of()),
-                new io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor("ts"),
+                new Descriptor("ts"),
                 true);
-        Variable tsVar = new Variable("ts", io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS);
+        Variable tsVar = new Variable("ts", TimestampType.TIMESTAMP_MILLIS);
         Call trunc = new Call(
-                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
                 new FunctionName("date_trunc"),
                 List.of(
                         new Constant(utf8Slice("month"), VARCHAR),
                         new Call(
-                                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
                                 new FunctionName("at_timezone"),
                                 List.of(
-                                        new Call(io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS, new FunctionName("$cast"), List.of(tsVar)),
+                                        new Call(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS, new FunctionName("$cast"), List.of(tsVar)),
                                         new Constant(utf8Slice("Asia/Ho_Chi_Minh"), VARCHAR)))));
 
         // applyProjection pushes the temporal bucket as a synthetic column

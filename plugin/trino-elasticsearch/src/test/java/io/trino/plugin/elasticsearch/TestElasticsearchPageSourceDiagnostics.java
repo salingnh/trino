@@ -29,12 +29,18 @@ import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.DynamicFilter;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.type.DateTimeEncoding;
+import io.trino.spi.type.DateType;
+import io.trino.spi.type.TimeZoneKey;
+import io.trino.spi.type.TimestampWithTimeZoneType;
 import io.trino.testing.TestingConnectorSession;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -487,7 +493,7 @@ public class TestElasticsearchPageSourceDiagnostics
             throws Exception
     {
         String zone = "Asia/Ho_Chi_Minh";
-        long keyMillis = java.time.Instant.parse("2024-12-31T17:00:00Z").toEpochMilli();
+        long keyMillis = Instant.parse("2024-12-31T17:00:00Z").toEpochMilli();
         var dateBucket = new ElasticsearchTemporalBucket(
                 "ts",
                 List.of("ts"),
@@ -496,7 +502,7 @@ public class TestElasticsearchPageSourceDiagnostics
                 zone,
                 Optional.of(zone),
                 0L,
-                io.trino.spi.type.DateType.DATE);
+                DateType.DATE);
         var monthBucket = new ElasticsearchTemporalBucket(
                 "ts",
                 List.of("ts"),
@@ -505,10 +511,10 @@ public class TestElasticsearchPageSourceDiagnostics
                 zone,
                 Optional.of(zone),
                 0L,
-                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS);
         var dateCol = new ElasticsearchColumnHandle(
                 List.of(dateBucket.syntheticName()),
-                io.trino.spi.type.DateType.DATE,
+                DateType.DATE,
                 new PrimitiveType("_temporal_bucket"),
                 new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(dateBucket, new TimestampDecoder.Descriptor("ts")),
                 false,
@@ -516,7 +522,7 @@ public class TestElasticsearchPageSourceDiagnostics
                 false);
         var monthCol = new ElasticsearchColumnHandle(
                 List.of(monthBucket.syntheticName()),
-                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
                 new PrimitiveType("_temporal_bucket"),
                 new io.trino.plugin.elasticsearch.decoders.TemporalBucketDecoder.Descriptor(monthBucket, new TimestampDecoder.Descriptor("ts")),
                 false,
@@ -524,7 +530,7 @@ public class TestElasticsearchPageSourceDiagnostics
                 false);
         var runtimeTzCol = new ElasticsearchColumnHandle(
                 List.of("__trino_expr_sunday"),
-                io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
+                TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS,
                 new PrimitiveType("long"),
                 new io.trino.plugin.elasticsearch.decoders.ExpressionDecoder.Descriptor(
                         "__trino_expr_sunday",
@@ -559,12 +565,12 @@ public class TestElasticsearchPageSourceDiagnostics
             server.aggregationResponse = "{\"timed_out\":false,\"_shards\":{\"failed\":0},\"aggregations\":{\"groups\":{\"buckets\":[{\"key\":" + keyJson + ",\"doc_count\":5}],\"after_key\":" + keyJson + "}}}";
             var page = source.getNextSourcePage();
             assertThat(page.getPositionCount()).isEqualTo(1);
-            assertThat(java.time.LocalDate.ofEpochDay(io.trino.spi.type.DateType.DATE.getLong(page.getBlock(0), 0)))
-                    .isEqualTo(java.time.LocalDate.of(2025, 1, 1));
-            assertThat(io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
-                    .isEqualTo(io.trino.spi.type.DateTimeEncoding.packDateTimeWithZone(keyMillis, io.trino.spi.type.TimeZoneKey.getTimeZoneKey(zone)));
-            assertThat(io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(2), 0))
-                    .isEqualTo(io.trino.spi.type.DateTimeEncoding.packDateTimeWithZone(keyMillis, io.trino.spi.type.TimeZoneKey.getTimeZoneKey(zone)));
+            assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 0)))
+                    .isEqualTo(LocalDate.of(2025, 1, 1));
+            assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
+                    .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
+            assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(2), 0))
+                    .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
             assertThat(BIGINT.getLong(page.getBlock(3), 0)).isEqualTo(5L);
 
             server.aggregationResponse = "{\"timed_out\":false,\"_shards\":{\"failed\":0},\"aggregations\":{\"groups\":{\"buckets\":[{\"key\":{\"g0\":null,\"g1\":null,\"g2\":null},\"doc_count\":2}]}}}";
@@ -596,12 +602,12 @@ public class TestElasticsearchPageSourceDiagnostics
             try (var scan = new ScanQueryPageSource(server.client, TESTING_TYPE_MANAGER, scanTable, new ElasticsearchSplit("events", 0, Optional.empty()), scanColumns, server.diagnostics)) {
                 var page = scan.getNextSourcePage();
                 assertThat(page.getPositionCount()).isEqualTo(2);
-                assertThat(java.time.LocalDate.ofEpochDay(io.trino.spi.type.DateType.DATE.getLong(page.getBlock(0), 0)))
-                        .isEqualTo(java.time.LocalDate.of(2025, 1, 1));
-                assertThat(java.time.LocalDate.ofEpochDay(io.trino.spi.type.DateType.DATE.getLong(page.getBlock(0), 1)))
-                        .isEqualTo(java.time.LocalDate.of(2024, 12, 31));
-                assertThat(io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
-                        .isEqualTo(io.trino.spi.type.DateTimeEncoding.packDateTimeWithZone(keyMillis, io.trino.spi.type.TimeZoneKey.getTimeZoneKey(zone)));
+                assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 0)))
+                        .isEqualTo(LocalDate.of(2025, 1, 1));
+                assertThat(LocalDate.ofEpochDay(DateType.DATE.getLong(page.getBlock(0), 1)))
+                        .isEqualTo(LocalDate.of(2024, 12, 31));
+                assertThat(TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS.getLong(page.getBlock(1), 0))
+                        .isEqualTo(DateTimeEncoding.packDateTimeWithZone(keyMillis, TimeZoneKey.getTimeZoneKey(zone)));
                 var requestBody = server.searchBodies.getFirst();
                 assertThat(requestBody).contains("\"ts\"");
                 assertThat(requestBody).doesNotContain(dateBucket.syntheticName());

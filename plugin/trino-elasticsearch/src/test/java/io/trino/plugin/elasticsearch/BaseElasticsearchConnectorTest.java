@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import io.trino.Session;
+import io.trino.spi.type.TimeZoneKey;
 import io.trino.spi.type.VarcharType;
 import io.trino.sql.planner.plan.AggregationNode;
 import io.trino.sql.planner.plan.FilterNode;
@@ -504,7 +505,7 @@ public abstract class BaseElasticsearchConnectorTest
             index(indexName, explicitNull);
 
             Session pushed = Session.builder(getSession())
-                    .setTimeZoneKey(io.trino.spi.type.TimeZoneKey.UTC_KEY)
+                    .setTimeZoneKey(TimeZoneKey.UTC_KEY)
                     .setCatalogSessionProperty("elasticsearch", "aggregation_pushdown_enabled", "true")
                     .setCatalogSessionProperty("elasticsearch", "scalar_script_pushdown_enabled", "true")
                     .build();
@@ -518,7 +519,7 @@ public abstract class BaseElasticsearchConnectorTest
                     "CAST(ts AS date)",
                     "date(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')",
                     "CAST(ts AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date)")) {
-                String sql = "SELECT " + bucketExpr + ", count(*), sum(amount), avg(qty), min(qty), max(qty), approx_distinct(category) FROM " + indexName + " GROUP BY 1";
+                String sql = "SELECT " + bucketExpr + ", count(*), sum(amount), avg(amount), min(qty), max(qty), approx_distinct(category) FROM " + indexName + " GROUP BY 1";
                 assertEqualsIgnoreOrder(computeActual(pushed, sql).getMaterializedRows(), computeActual(local, sql).getMaterializedRows(), sql);
                 assertThat(query(pushed, sql)).isFullyPushedDown();
             }
@@ -590,7 +591,7 @@ public abstract class BaseElasticsearchConnectorTest
 
             // Non-UTC session timezone (+07:00)
             Session plus7Session = Session.builder(pushed)
-                    .setTimeZoneKey(io.trino.spi.type.TimeZoneKey.getTimeZoneKey("+07:00"))
+                    .setTimeZoneKey(TimeZoneKey.getTimeZoneKey("+07:00"))
                     .build();
             Session plus7Local = Session.builder(plus7Session)
                     .setSystemProperty("allow_pushdown_into_connectors", "false")

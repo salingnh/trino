@@ -37,6 +37,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.trino.spi.expression.StandardFunctions.CAST_FUNCTION_NAME;
@@ -174,7 +175,7 @@ class TestElasticsearchTemporalBucketTranslator
                 Kind.CAST_TO_DATE,
                 CalendarUnit.DAY,
                 "Asia/Ho_Chi_Minh",
-                java.util.Optional.of("Asia/Ho_Chi_Minh"),
+                Optional.of("Asia/Ho_Chi_Minh"),
                 0L,
                 DATE);
         long keyMillis = Instant.parse("2024-12-31T17:00:00Z").toEpochMilli();
@@ -235,7 +236,7 @@ class TestElasticsearchTemporalBucketTranslator
                 Kind.DATE_TRUNC,
                 CalendarUnit.MONTH,
                 "Asia/Ho_Chi_Minh",
-                java.util.Optional.of("Asia/Ho_Chi_Minh"),
+                Optional.of("Asia/Ho_Chi_Minh"),
                 0L,
                 TIMESTAMP_TZ_MILLIS);
         long keyMillis = Instant.parse("2024-12-31T17:00:00Z").toEpochMilli();

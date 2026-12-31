@@ -17,6 +17,7 @@ import io.trino.plugin.elasticsearch.client.IndexMetadata.DateTimeType;
 import io.trino.plugin.elasticsearch.client.IndexMetadata.PrimitiveType;
 import io.trino.plugin.elasticsearch.decoders.DoubleDecoder;
 import io.trino.plugin.elasticsearch.decoders.IntegerDecoder;
+import io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor;
 import io.trino.plugin.elasticsearch.decoders.VarbinaryDecoder;
 import io.trino.plugin.elasticsearch.expression.ElasticsearchRemotePredicate;
 import io.trino.spi.expression.Call;
@@ -27,6 +28,8 @@ import io.trino.spi.expression.Lambda;
 import io.trino.spi.expression.Variable;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.FunctionType;
+import io.trino.spi.type.TimeZoneKey;
+import io.trino.spi.type.TimestampWithTimeZoneType;
 import io.trino.spi.type.Type;
 import org.junit.jupiter.api.Test;
 
@@ -286,10 +289,10 @@ class TestElasticsearchExpressionScriptTranslator
                 List.of("ts"),
                 TIMESTAMP_MILLIS,
                 new DateTimeType(List.of()),
-                new io.trino.plugin.elasticsearch.decoders.TimestampDecoder.Descriptor("ts"),
+                new Descriptor("ts"),
                 true);
-        var tz = io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
-        var utc = io.trino.spi.type.TimeZoneKey.UTC_KEY;
+        var tz = TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
+        var utc = TimeZoneKey.UTC_KEY;
         ConnectorExpression zoned = call(tz, "at_timezone", call(tz, "$cast", ts), text("Asia/Ho_Chi_Minh"));
 
         // quarter(ts AT TIME ZONE 'Asia/Ho_Chi_Minh')
